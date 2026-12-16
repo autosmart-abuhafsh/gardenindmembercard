@@ -327,10 +327,14 @@ test('authCrypto signs and verifies MFA and session tokens deterministically und
 
 import { isRemoteDatabaseEmpty, mergeDatabaseForInitialSync, validateGasExecUrl } from './gardenindLogic';
 
-test('validateGasExecUrl accepts valid /exec URLs and rejects /dev or untrusted hosts', () => {
+test('validateGasExecUrl accepts valid /exec URLs (with or without https://) and rejects /dev or untrusted hosts', () => {
   const ok = validateGasExecUrl('  https://script.google.com/macros/s/AKfycbx123456/exec  ');
   assert.equal(ok.valid, true);
   assert.equal(ok.normalizedUrl, 'https://script.google.com/macros/s/AKfycbx123456/exec');
+
+  const noScheme = validateGasExecUrl('script.google.com/macros/s/AKfycbyy2dZ9GSIiqIhFaI140cjvY1cer/exec');
+  assert.equal(noScheme.valid, true);
+  assert.equal(noScheme.normalizedUrl, 'https://script.google.com/macros/s/AKfycbyy2dZ9GSIiqIhFaI140cjvY1cer/exec');
 
   const devErr = validateGasExecUrl('https://script.google.com/macros/s/AKfycbx123456/dev');
   assert.equal(devErr.valid, false);

@@ -136,6 +136,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
         gasWebAppUrl: trimmed,
       });
       setMfaGasStatus(res.gasStatus);
+      if (res.gasStatus.runtimeUrl) {
+        setGasUrlInput(res.gasStatus.runtimeUrl);
+      }
       setGasConnectSuccess(
         `Langsung tersambung & sinkron (${res.totalUsers} akun, ${res.totalLogs} log).`,
       );
@@ -339,10 +342,25 @@ export const LoginView: React.FC<LoginViewProps> = ({
               {error && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-100 text-sm"
+                  className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-100 text-sm space-y-2"
                 >
-                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{error}</span>
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{error}</span>
+                  </div>
+                  {mode === 'admin' && gasUrlInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGasUrlInput('');
+                        setGasConnectError(null);
+                        setError(null);
+                      }}
+                      className="text-xs font-semibold underline text-[#831843] dark:text-[#FBCFE8] cursor-pointer"
+                    >
+                      Kosongkan URL /exec &amp; masuk ke Dashboard dulu
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -428,7 +446,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         </label>
                         <input
                           id="login-gas-url"
-                          type="url"
+                          type="text"
+                          inputMode="url"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
                           value={gasUrlInput}
                           onChange={(e) => {
                             setGasUrlInput(e.target.value);
@@ -452,10 +474,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       {gasConnectError && (
                         <div
                           role="alert"
-                          className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-100 text-[11px]"
+                          className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-100 text-[11px] space-y-1.5"
                         >
-                          <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
-                          <span>{gasConnectError}</span>
+                          <div className="flex items-start gap-2">
+                            <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>{gasConnectError}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGasUrlInput('');
+                              setGasConnectError(null);
+                            }}
+                            className="font-semibold underline text-[#831843] dark:text-[#FBCFE8] cursor-pointer"
+                          >
+                            Kosongkan URL untuk masuk &amp; salin code.gs
+                          </button>
                         </div>
                       )}
 

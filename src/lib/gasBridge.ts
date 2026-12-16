@@ -149,9 +149,11 @@ async function postToGas<T>(
     : effective.apiSecret
   ).trim();
 
-  if (!isValidGasWebAppUrl(rawUrl)) {
-    throw new Error('URL Web App Apps Script (/exec) belum disetel atau bukan domain resmi script.google.com HTTPS.');
+  const urlCheck = validateGasExecUrl(rawUrl);
+  if (!urlCheck.valid) {
+    throw new Error(urlCheck.error || 'URL Web App Apps Script (/exec) belum disetel atau bukan domain resmi script.google.com HTTPS.');
   }
+  const targetUrl = urlCheck.normalizedUrl;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
@@ -162,7 +164,7 @@ async function postToGas<T>(
       requestBody.secret = secret;
     }
 
-    const response = await fetch(rawUrl, {
+    const response = await fetch(targetUrl, {
       method: 'POST',
       redirect: 'follow',
       headers: {
@@ -178,12 +180,23 @@ async function postToGas<T>(
       parsed = JSON.parse(text) as { ok?: boolean; error?: string; data?: unknown } & Record<string, unknown>;
     } catch {
       throw new Error(
-        'Respons Google Apps Script bukan JSON valid. Pastikan Deployment Web App diizinkan akses "Anyone" dan URL berakhir dengan /exec.',
+        'Respons Google Apps Script bukan JSON valid. Pastikan Deployment Web App memakai "Execute as: Me" dan "Who has access: Anyone", lalu URL berakhiran /exec.',
       );
     }
 
     if (!response.ok || parsed.ok === false) {
-      throw new Error(parsed.error || `Gagal menghubungi Apps Script (HTTP ${response.status}).`);
+      const remoteErr = String(parsed.error || '');
+      if (remoteErr.includes('GAS_API_SECRET belum disetel')) {
+        throw new Error(
+          'Deployment Apps Script Anda masih menjalankan code.gs versi lama yang mewajibkan GAS_API_SECRET. Masuk ke Admin Dashboard (kosongkan URL dulu), buka Pengaturan -> salin code.gs terbaru -> tempel ke Apps Script -> Deploy > Manage deployments > Edit > pilih New version -> Deploy.',
+        );
+      }
+      if (remoteErr.includes('Secret API tidak valid')) {
+        throw new Error(
+          'Apps Script menolak karena GAS_API_SECRET aktif di Script Properties Apps Script Anda. Hapus properti GAS_API_SECRET di Apps Script (atau samakan di Environment Server) lalu uji ulang.',
+        );
+      }
+      throw new Error(remoteErr || `Gagal menghubungi Apps Script (HTTP ${response.status}).`);
     }
 
     return parsed as T;

@@ -155,9 +155,23 @@ export function canDeactivateOrDeleteAdmin(
 
 const ALLOWED_GAS_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
 
+function normalizeGasRawUrlInput(rawUrl: string): string {
+  const cleaned = String(rawUrl || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!cleaned) return '';
+  if (
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(cleaned) &&
+    /^script\.google(usercontent)?\.com\//i.test(cleaned)
+  ) {
+    return `https://${cleaned}`;
+  }
+  return cleaned;
+}
+
 export function isValidGasWebAppUrl(rawUrl: string): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
-  const trimmed = rawUrl.trim();
+  const trimmed = normalizeGasRawUrlInput(rawUrl);
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
@@ -169,15 +183,17 @@ export function isValidGasWebAppUrl(rawUrl: string): boolean {
 }
 
 export function maskGasUrl(rawUrl: string): string {
-  if (!isValidGasWebAppUrl(rawUrl)) return '';
+  const normalized = normalizeGasRawUrlInput(rawUrl);
+  if (!isValidGasWebAppUrl(normalized)) return '';
   try {
-    const parsed = new URL(rawUrl.trim());
+    const parsed = new URL(normalized);
     const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length >= 3 && segments[0] === 'macros' && segments[1] === 's') {
-      const id = segments[2];
+    const sIdx = segments.indexOf('s');
+    if (sIdx !== -1 && segments[sIdx + 1]) {
+      const id = segments[sIdx + 1];
       const prefix = id.slice(0, 6);
-      const tail = segments[3] || 'exec';
-      return `${parsed.origin}/macros/s/${prefix}•••••/${tail}`;
+      const tail = segments[sIdx + 2] || 'exec';
+      return `${parsed.origin}/${segments.slice(0, sIdx + 1).join('/')}/${prefix}•••••/${tail}`;
     }
     return `${parsed.origin}/•••`;
   } catch {
@@ -190,7 +206,7 @@ export function validateGasExecUrl(rawUrl: string): {
   normalizedUrl: string;
   error?: string;
 } {
-  const trimmed = String(rawUrl || '').trim();
+  const trimmed = normalizeGasRawUrlInput(rawUrl);
   if (!trimmed) {
     return {
       valid: false,
@@ -241,7 +257,7 @@ export function validateGasExecUrl(rawUrl: string): {
   }
   return {
     valid: true,
-    normalizedUrl: parsed.toString(),
+    normalizedUrl: `${parsed.origin}${parsed.pathname}`,
   };
 }
 

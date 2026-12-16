@@ -486,7 +486,7 @@ export async function syncDatabaseWithGas(): Promise<{
 }> {
   const gasStatus = getGasConfigStatus();
   if (!gasStatus.configured) {
-    throw new Error('URL Web App Apps Script (/exec) atau GAS_API_SECRET belum dikonfigurasi.');
+    throw new Error('URL Web App Apps Script (/exec) belum dikonfigurasi.');
   }
 
   const localDb = readLocalFile();

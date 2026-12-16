@@ -322,7 +322,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               </label>
               <input
                 id="settings-gas-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={gasUrlInput}
                 onChange={(e) => setGasUrlInput(e.target.value)}
                 placeholder="https://script.google.com/macros/s/.../exec"
@@ -397,6 +401,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <li>
               Klik <strong>Deploy &rarr; New Deployment &rarr; Web app</strong> (Execute as: <em>Me</em>, Who has access:{' '}
               <em>Anyone</em>) dan salin URL <code className="font-mono">https://script.google.com/macros/s/.../exec</code>.
+              (Jika sebelumnya sudah pernah deploy, wajib pilih <strong>Deploy &rarr; Manage deployments &rarr; Edit &rarr; New version &rarr; Deploy</strong> setelah memperbarui <code className="font-mono">code.gs</code>.)
             </li>
             <li>
               Tempel URL <code className="font-mono">/exec</code> pada form di atas atau langsung saat Login Admin setelah MFA Security &amp; PIN, lalu simpan juga <code className="font-mono">GAS_WEB_APP_URL</code> ke Environment Variables Vercel agar persisten saat redeploy.
