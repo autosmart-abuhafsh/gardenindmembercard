@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "..",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "types": ["node"]
+  },
+  "include": [
+    "./**/*.ts",
+    "../src/serverApp.ts",
+    "../src/lib/authCrypto.ts",
+    "../src/lib/dbStore.ts",
+    "../src/lib/gardenindLogic.ts",
+    "../src/lib/gasBridge.ts",
+    "../src/types/gardenind.ts"
+  ]
+}

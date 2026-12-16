@@ -1,0 +1,8 @@
+{
+  "name": "Gardenind Usaha Tanaman Hias dan Spesialis Lombok",
+  "description": "Portal keanggotaan digital dan perpustakaan URL pelanggan Garden Flower Indah — Gardenind.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

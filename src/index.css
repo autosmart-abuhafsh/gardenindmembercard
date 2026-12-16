@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-rose-deep: #831843;
+  --color-rose-primary: #BE185D;
+  --color-rose-vibrant: #EC4899;
+  --color-rose-soft: #F9A8D4;
+  --color-blush: #FFF7FA;
+  --color-blush-dark: #FCE7F3;
+  --color-velvet: #140910;
+  --color-velvet-card: #1F0F19;
+  --color-champagne: #F5B841;
+  --color-ink: #2E1021;
+
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FFF7FA;
+    color: #2E1021;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: light;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html.dark {
+    background-color: #140910;
+    color: #FDF2F8;
+    color-scheme: dark;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+@keyframes driftOrbA {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(12%, 8%, 0) scale(1.1);
+  }
+  66% {
+    transform: translate3d(-8%, 14%, 0) scale(0.95);
+  }
+}
+
+@keyframes driftOrbB {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  40% {
+    transform: translate3d(-14%, -9%, 0) scale(1.12);
+  }
+  75% {
+    transform: translate3d(9%, -6%, 0) scale(0.94);
+  }
+}
+
+@keyframes driftOrbC {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(10%, -12%, 0) scale(1.08);
+  }
+}
+
+@keyframes gradientTextFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-orb-a {
+  animation: driftOrbA 22s ease-in-out infinite;
+}
+
+.animate-orb-b {
+  animation: driftOrbB 26s ease-in-out infinite;
+}
+
+.animate-orb-c {
+  animation: driftOrbC 30s ease-in-out infinite;
+}
+
+.animate-gradient-text {
+  background-size: 220% 220%;
+  animation: gradientTextFlow 6s ease infinite;
+}
+
+.animate-float-slow {
+  animation: floatSlow 5s ease-in-out infinite;
+}
+
+.animate-spin-slow {
+  animation: spinSlow 14s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
