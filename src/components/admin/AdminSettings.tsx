@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Cloud,
@@ -8,22 +9,20 @@ import {
   Database,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCode2,
+  Link2,
   RefreshCw,
   Save,
   Server,
   Wifi,
 } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, type GasBridgeStatus, type SyncStatusInfo } from '../../services/api';
 import type { ActivityLogRecord, PublicUser, SettingRecord } from '../../types/gardenind';
 import { AdminAccountManagement } from './AdminAccountManagement';
 
-export interface GasBridgeStatus {
-  configured: boolean;
-  validUrl: boolean;
-  hasSecret: boolean;
-  maskedUrl: string;
-}
+export type { GasBridgeStatus };
 
 interface AdminSettingsProps {
   admins: PublicUser[];
@@ -31,6 +30,7 @@ interface AdminSettingsProps {
   settings: SettingRecord[];
   logs: ActivityLogRecord[];
   gasStatus?: GasBridgeStatus;
+  syncInfo?: SyncStatusInfo;
   loading: boolean;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', message: string) => void;
@@ -42,6 +42,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   settings,
   logs,
   gasStatus,
+  syncInfo,
   loading,
   onRefresh,
   onToast,
@@ -49,15 +50,24 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [values, setValues] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [migrating, setMigrating] = useState(false);
+
+  const [gasUrlInput, setGasUrlInput] = useState('');
+  const [gasSecretInput, setGasSecretInput] = useState('');
+  const [showGasSecret, setShowGasSecret] = useState(false);
   const [testingGas, setTestingGas] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [gasTestError, setGasTestError] = useState<string | null>(null);
   const [gasTestResult, setGasTestResult] = useState<{
     spreadsheetId: string;
     spreadsheetUrl: string;
     timestamp: string;
   } | null>(null);
+
   const [gasFiles, setGasFiles] = useState<Record<string, string> | null>(null);
   const [activeGasTab, setActiveGasTab] = useState<'code.gs' | 'setup.gs'>('code.gs');
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
+
+  const gasUrlInitializedRef = useRef(false);
 
   useEffect(() => {
     const next: Record<string, string> = {};
@@ -66,6 +76,13 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }
     setValues(next);
   }, [settings]);
+
+  useEffect(() => {
+    if (gasStatus?.runtimeUrl && !gasUrlInitializedRef.current) {
+      gasUrlInitializedRef.current = true;
+      setGasUrlInput(gasStatus.runtimeUrl);
+    }
+  }, [gasStatus?.runtimeUrl]);
 
   useEffect(() => {
     api
@@ -108,21 +125,64 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }
   };
 
-  const handleTestGasConnection = async () => {
+  const handleTestGasConnection = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setTestingGas(true);
     setGasTestResult(null);
+    setGasTestError(null);
     try {
-      const res = await api.testGasConnection();
+      const trimmedUrl = gasUrlInput.trim();
+      const trimmedSecret = gasSecretInput.trim();
+      const res = await api.testGasConnection(
+        trimmedUrl || trimmedSecret
+          ? {
+              gasWebAppUrl: trimmedUrl || undefined,
+              gasApiSecret: trimmedSecret || undefined,
+            }
+          : undefined,
+      );
       setGasTestResult({
         spreadsheetId: res.spreadsheetId,
         spreadsheetUrl: res.spreadsheetUrl,
         timestamp: res.timestamp,
       });
-      onToast('success', 'Koneksi ke server Google Apps Script & Google Sheets berhasil.');
+      setGasSecretInput('');
+      onToast('success', 'Koneksi & sinkronisasi dengan Google Apps Script berhasil.');
+      await onRefresh();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Gagal terhubung ke Google Apps Script.');
+      const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Apps Script.';
+      setGasTestError(msg);
+      onToast('error', msg);
     } finally {
       setTestingGas(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncingNow(true);
+    setGasTestError(null);
+    try {
+      const res = await api.syncGasNow();
+      if (res.spreadsheetId) {
+        setGasTestResult({
+          spreadsheetId: res.spreadsheetId,
+          spreadsheetUrl: res.spreadsheetUrl || '',
+          timestamp: res.syncedAt,
+        });
+      }
+      onToast(
+        'success',
+        res.mode === 'google-apps-script'
+          ? `Sinkronisasi database selesai (${res.totalUsers} akun, ${res.totalLogs} log aktivitas).`
+          : `Database lokal diperbarui (${res.totalUsers} akun, ${res.totalLogs} log aktivitas).`,
+      );
+      await onRefresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan database.';
+      setGasTestError(msg);
+      onToast('error', msg);
+    } finally {
+      setSyncingNow(false);
     }
   };
 
@@ -165,7 +225,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           Pengaturan, Akun Pengelola & Server Apps Script
         </h1>
         <p className="text-sm text-[#6D3B54] dark:text-[#FBCFE8]/75 mt-1">
-          Kelola akun pengelola Admin (ID & Password), profil usaha, jembatan server Google Apps Script, dan Safe Migration.
+          Kelola akun pengelola Admin (ID & Password), profil usaha, URL Web App Apps Script (/exec), dan Safe Migration.
         </p>
       </div>
 
@@ -177,7 +237,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         onToast={onToast}
       />
 
-      {/* Google Apps Script Server Bridge & Vercel Deployment Status */}
+      {/* Google Apps Script Server Bridge & URL /exec Configuration */}
       <section className="bg-white/90 dark:bg-[#1F0F19]/90 rounded-2xl border border-[#BE185D]/15 dark:border-pink-400/20 p-6 space-y-5 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -188,18 +248,29 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               </h2>
             </div>
             <p className="text-sm text-[#6D3B54] dark:text-[#FBCFE8]/75">
-              Sinkronisasi otomatis data Member, URL Library, Kategori, Pengumuman, dan Pengaturan dengan Google Sheets melalui Apps Script Web App.
+              Sinkronisasi langsung (real-time) data Member, Log Aktivitas, URL Library, Kategori, Pengumuman, dan Pengaturan di HP, Tablet, Laptop, dan PC.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleTestGasConnection}
-            disabled={testingGas}
-            className="w-full md:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-gradient-to-r from-[#BE185D] to-[#EC4899] hover:from-[#9D174D] hover:to-[#DB2777] text-white text-xs font-semibold shadow-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <Wifi className={`w-4 h-4 ${testingGas ? 'animate-pulse' : ''}`} aria-hidden="true" />
-            {testingGas ? 'Menguji Koneksi...' : 'Uji Koneksi Apps Script'}
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSyncNow}
+              disabled={syncingNow || testingGas}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#FDF2F8] dark:bg-[#291522] hover:bg-[#FCE7F3] dark:hover:bg-[#3A1B2E] border border-[#BE185D]/25 dark:border-pink-400/25 text-[#831843] dark:text-[#FBCFE8] text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {syncingNow ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTestGasConnection()}
+              disabled={testingGas || syncingNow}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-gradient-to-r from-[#BE185D] to-[#EC4899] hover:from-[#9D174D] hover:to-[#DB2777] text-white text-xs font-semibold shadow-sm whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <Wifi className={`w-4 h-4 ${testingGas ? 'animate-pulse' : ''}`} aria-hidden="true" />
+              {testingGas ? 'Menguji Koneksi...' : 'Uji Koneksi Apps Script'}
+            </button>
+          </div>
         </div>
 
         {/* Live Bridge Config Summary */}
@@ -209,18 +280,26 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <div className="font-semibold flex items-center gap-1.5 text-[#831843] dark:text-white">
               <CheckCircle2
                 className={`w-4 h-4 shrink-0 ${
-                  gasStatus?.configured ? 'text-[#DB2777] dark:text-[#F472B6]' : 'text-amber-600 dark:text-amber-400'
+                  gasStatus?.configured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
                 }`}
                 aria-hidden="true"
               />
-              {gasStatus?.configured ? 'Terhubung ke Apps Script' : 'Mode Lokal (Env Belum Diatur)'}
+              {gasStatus?.configured ? 'Terhubung ke Apps Script' : 'Mode Lokal (URL /exec Belum Diatur)'}
             </div>
+            {syncInfo?.lastSyncedAt && (
+              <div className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/65 mt-1 font-mono">
+                Sinkron: {new Date(syncInfo.lastSyncedAt).toLocaleString('id-ID')}
+              </div>
+            )}
           </div>
 
           <div className="p-3.5 rounded-xl bg-[#FDF2F8] dark:bg-[#291522] border border-[#BE185D]/12 dark:border-pink-400/15">
-            <div className="text-[#6D3B54] dark:text-[#FBCFE8]/70 mb-1">GAS_WEB_APP_URL</div>
+            <div className="text-[#6D3B54] dark:text-[#FBCFE8]/70 mb-1">GAS_WEB_APP_URL (/exec)</div>
             <div className="font-mono truncate text-[#831843] dark:text-[#F9A8D4]">
-              {gasStatus?.maskedUrl || 'Belum diisi di Environment Vercel'}
+              {gasStatus?.maskedUrl || 'Belum diisi'}
+            </div>
+            <div className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/65 mt-1">
+              Sumber: {gasStatus?.source === 'env' ? 'Environment Vercel' : gasStatus?.source === 'runtime' ? 'Input Panel Admin' : gasStatus?.source === 'mixed' ? 'Panel + Env' : 'Belum diatur'}
             </div>
           </div>
 
@@ -229,8 +308,90 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <div className="font-semibold text-[#831843] dark:text-white">
               GAS_API_SECRET: {gasStatus?.hasSecret ? 'Aktif Terproteksi' : 'Belum Diatur'}
             </div>
+            {syncInfo?.lastSyncError && (
+              <div className="text-[11px] text-red-600 dark:text-red-300 mt-1 line-clamp-2">
+                {syncInfo.lastSyncError}
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Direct URL (/exec) & Secret Configuration Form */}
+        <form
+          onSubmit={handleTestGasConnection}
+          className="p-4 sm:p-5 rounded-xl bg-[#FFF7FA] dark:bg-[#140910] border border-[#BE185D]/15 dark:border-pink-400/20 space-y-4"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#831843] dark:text-white">
+            <Link2 className="w-4 h-4 text-[#DB2777] dark:text-[#F472B6]" aria-hidden="true" />
+            <span>Konfigurasi Langsung URL Web App Apps Script (/exec)</span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
+            <div className="lg:col-span-6">
+              <label htmlFor="settings-gas-url" className="block text-xs font-semibold text-[#2E1021] dark:text-[#FBCFE8] mb-1">
+                URL Web App Apps Script (/exec)
+              </label>
+              <input
+                id="settings-gas-url"
+                type="url"
+                value={gasUrlInput}
+                onChange={(e) => setGasUrlInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#BE185D]/20 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-[#2E1021] dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#EC4899]"
+              />
+            </div>
+
+            <div className="lg:col-span-4">
+              <label htmlFor="settings-gas-secret" className="block text-xs font-semibold text-[#2E1021] dark:text-[#FBCFE8] mb-1">
+                GAS_API_SECRET {gasStatus?.hasSecret ? '(Opsional jika tetap)' : '*'}
+              </label>
+              <div className="relative">
+                <input
+                  id="settings-gas-secret"
+                  type={showGasSecret ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={gasSecretInput}
+                  onChange={(e) => setGasSecretInput(e.target.value)}
+                  placeholder={gasStatus?.hasSecret ? 'Sudah aktif (kosongkan jika tetap)' : 'Masukkan kunci secret Apps Script'}
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[#BE185D]/20 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-[#2E1021] dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#EC4899]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGasSecret((v) => !v)}
+                  aria-label={showGasSecret ? 'Sembunyikan GAS API Secret' : 'Tampilkan GAS API Secret'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6D3B54] dark:text-[#FBCFE8]/70 cursor-pointer"
+                >
+                  {showGasSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-2">
+              <button
+                type="submit"
+                disabled={testingGas || syncingNow}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl bg-gradient-to-r from-[#831843] to-[#BE185D] hover:from-[#9D174D] hover:to-[#DB2777] text-white text-xs font-semibold shadow-sm whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                <Wifi className={`w-3.5 h-3.5 ${testingGas ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                {testingGas ? 'Menguji...' : 'Simpan & Uji'}
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/70 leading-relaxed">
+            Saat disimpan, sistem langsung menguji koneksi ke URL <span className="font-mono">/exec</span>, menyinkronkan data Member &amp; Log Aktivitas dengan Google Sheets, serta menjaga agar data tetap seragam di semua perangkat. Untuk deploy multi-instance Vercel, tetap pasang <span className="font-mono">GAS_WEB_APP_URL</span> dan <span className="font-mono">GAS_API_SECRET</span> pada Environment Variables Vercel.
+          </p>
+        </form>
+
+        {gasTestError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 p-4 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-500/35 text-xs text-red-900 dark:text-red-100"
+          >
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{gasTestError}</span>
+          </div>
+        )}
 
         {gasTestResult && (
           <div className="p-4 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-500/30 text-xs space-y-1.5">
@@ -276,9 +437,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               <em>Anyone</em>) dan salin URL <code className="font-mono">https://script.google.com/macros/s/.../exec</code>.
             </li>
             <li>
-              Di dashboard Vercel proyek ini, tambahkan Environment Variables:{' '}
-              <code className="font-mono">GAS_WEB_APP_URL</code>, <code className="font-mono">GAS_API_SECRET</code>, dan{' '}
-              <code className="font-mono">SESSION_SECRET</code> lalu redeploy aplikasi.
+              Masukkan URL <code className="font-mono">/exec</code> &amp; <code className="font-mono">GAS_API_SECRET</code> pada form di atas (atau saat Login Admin setelah MFA), dan simpan juga ke Environment Variables Vercel (<code className="font-mono">GAS_WEB_APP_URL</code>, <code className="font-mono">GAS_API_SECRET</code>, <code className="font-mono">SESSION_SECRET</code>) lalu redeploy.
             </li>
           </ol>
         </div>

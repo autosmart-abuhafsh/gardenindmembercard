@@ -12,8 +12,21 @@ import {
   verifyPassword,
   verifySessionToken,
 } from './lib/authCrypto.js';
-import { getConfiguredAdminDefaults, loadDatabase, sanitizeUser, saveDatabase, withDbLock } from './lib/dbStore.js';
-import { getGasConfigStatus, pingGasServer } from './lib/gasBridge.js';
+import {
+  getConfiguredAdminDefaults,
+  getLastSyncInfo,
+  loadDatabase,
+  sanitizeUser,
+  saveDatabase,
+  syncDatabaseWithGas,
+  withDbLock,
+} from './lib/dbStore.js';
+import {
+  getEffectiveGasCredentials,
+  getGasConfigStatus,
+  pingGasServer,
+  saveGasRuntimeConfig,
+} from './lib/gasBridge.js';
 import {
   canDeactivateOrDeleteAdmin,
   computeDashboardStats,
@@ -26,6 +39,7 @@ import {
   isValidHttpUrl,
   normalizeAdminId,
   safeMigrateDatabase,
+  validateGasExecUrl,
   validateMfaInputFormat,
 } from './lib/gardenindLogic.js';
 import type {
@@ -301,6 +315,7 @@ export function createApp() {
         ok: true,
         mfaToken: issued.token,
         expiresAt: issued.expiresAt,
+        gasStatus: getGasConfigStatus(),
       });
     } catch (err) {
       console.error('Admin MFA verify error:', err);
@@ -326,10 +341,67 @@ export function createApp() {
       const adminIdRaw = String(req.body?.adminId || '').trim();
       const adminIdNorm = normalizeAdminId(adminIdRaw);
       const password = String(req.body?.password || '');
+      const gasWebAppUrlInput = String(req.body?.gasWebAppUrl || '').trim();
+      const gasApiSecretInput = String(req.body?.gasApiSecret || '').trim();
 
       if (!adminIdNorm || !password) {
         res.status(400).json({ error: 'ID Admin dan Password wajib diisi.' });
         return;
+      }
+
+      let gasSyncConnected = getGasConfigStatus().configured;
+      if (gasWebAppUrlInput) {
+        const urlCheck = validateGasExecUrl(gasWebAppUrlInput);
+        if (!urlCheck.valid) {
+          res.status(400).json({ error: urlCheck.error || 'URL Apps Script (/exec) tidak valid.' });
+          return;
+        }
+        const effectiveSecret = gasApiSecretInput || getEffectiveGasCredentials().apiSecret;
+        if (!effectiveSecret) {
+          res.status(400).json({
+            error: 'GAS_API_SECRET wajib diisi saat menghubungkan URL Apps Script (/exec) pertama kali.',
+          });
+          return;
+        }
+        try {
+          await pingGasServer({ webAppUrl: urlCheck.normalizedUrl, apiSecret: effectiveSecret });
+          saveGasRuntimeConfig({
+            webAppUrl: urlCheck.normalizedUrl,
+            apiSecret: effectiveSecret,
+          });
+          await withDbLock(async () => {
+            await syncDatabaseWithGas();
+          });
+          gasSyncConnected = true;
+        } catch (gasErr) {
+          res.status(400).json({
+            error:
+              gasErr instanceof Error
+                ? `Koneksi Apps Script gagal: ${gasErr.message}`
+                : 'Gagal terhubung ke URL Apps Script (/exec).',
+          });
+          return;
+        }
+      } else if (gasApiSecretInput) {
+        const currentCreds = getEffectiveGasCredentials();
+        if (currentCreds.webAppUrl) {
+          try {
+            await pingGasServer({ webAppUrl: currentCreds.webAppUrl, apiSecret: gasApiSecretInput });
+            saveGasRuntimeConfig({ apiSecret: gasApiSecretInput });
+            await withDbLock(async () => {
+              await syncDatabaseWithGas();
+            });
+            gasSyncConnected = true;
+          } catch (gasErr) {
+            res.status(400).json({
+              error:
+                gasErr instanceof Error
+                  ? `Koneksi Apps Script gagal: ${gasErr.message}`
+                  : 'Secret Apps Script tidak cocok.',
+            });
+            return;
+          }
+        }
       }
 
       const rateKey = `admin:${getClientIp(req)}:${adminIdNorm}`;
@@ -345,7 +417,7 @@ export function createApp() {
       const defaultUsernameNorm = normalizeAdminId(defaults.username);
 
       const result = await withDbLock(async () => {
-        const db = await loadDatabase();
+        const db = await loadDatabase(true);
         const nowIso = new Date().toISOString();
 
         if (defaults.hasExplicitEnvAdmin && adminIdNorm === defaultUsernameNorm) {
@@ -368,7 +440,15 @@ export function createApp() {
               CREATED_AT: '2026-01-01T00:00:00.000Z',
               UPDATED_AT: nowIso,
             };
-            appendActivityLog(db, envUser, 'LOGIN_ADMIN', `Login Admin berhasil (${defaults.username}).`, envUser.ID);
+            appendActivityLog(
+              db,
+              envUser,
+              'LOGIN_ADMIN',
+              gasWebAppUrlInput
+                ? `Login Admin & sinkronisasi Apps Script berhasil (${defaults.username}).`
+                : `Login Admin berhasil (${defaults.username}).`,
+              envUser.ID,
+            );
             try {
               await saveDatabase(db);
             } catch (syncErr) {
@@ -444,7 +524,15 @@ export function createApp() {
 
         adminUser.LAST_LOGIN = nowIso;
         adminUser.UPDATED_AT = nowIso;
-        appendActivityLog(db, adminUser, 'LOGIN_ADMIN', `Login Admin berhasil (${adminUser.MEMBER_ID}).`, adminUser.ID);
+        appendActivityLog(
+          db,
+          adminUser,
+          'LOGIN_ADMIN',
+          gasWebAppUrlInput
+            ? `Login Admin & sinkronisasi Apps Script berhasil (${adminUser.MEMBER_ID}).`
+            : `Login Admin berhasil (${adminUser.MEMBER_ID}).`,
+          adminUser.ID,
+        );
         try {
           await saveDatabase(db);
         } catch (syncErr) {
@@ -468,7 +556,15 @@ export function createApp() {
       }
 
       clearFailedAttempts(rateKey);
-      res.json({ token: result.token, user: result.user, expiresAt: result.expiresAt });
+      res.json({
+        token: result.token,
+        user: result.user,
+        expiresAt: result.expiresAt,
+        gasSync: {
+          connected: gasSyncConnected,
+          syncInfo: getLastSyncInfo(),
+        },
+      });
     } catch (err) {
       console.error('Admin login error:', err);
       res.status(500).json({ error: 'Terjadi kesalahan saat memproses login Admin.' });
@@ -495,7 +591,7 @@ export function createApp() {
       }
 
       const result = await withDbLock(async () => {
-        const db = await loadDatabase();
+        const db = await loadDatabase(true);
         const member = db.USERS.find(
           (u) => u.USER_ROLE === 'MEMBER' && u.MEMBER_ID.toUpperCase() === memberId,
         );
@@ -568,7 +664,7 @@ export function createApp() {
     }
     try {
       await withDbLock(async () => {
-        const db = await loadDatabase();
+        const db = await loadDatabase(true);
         if (req.authUser) {
           appendActivityLog(db, req.authUser, 'LOGOUT', `${req.authUser.USER_ROLE} keluar dari portal.`, req.authUser.ID);
           await saveDatabase(db);
@@ -1678,8 +1774,9 @@ export function createApp() {
       const db = await loadDatabase();
       res.json({
         settings: db.SETTINGS,
-        logs: db.ACTIVITY_LOG.slice(0, 50),
+        logs: db.ACTIVITY_LOG.slice(0, 100),
         gasStatus: getGasConfigStatus(),
+        syncInfo: getLastSyncInfo(),
       });
     } catch (err) {
       console.error('Get settings error:', err);
@@ -1742,37 +1839,184 @@ export function createApp() {
     }
   });
 
-  app.post('/api/admin/test-gas', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  app.post('/api/admin/gas-config', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      const status = getGasConfigStatus();
-      if (!status.configured) {
+      const rawUrl = String(req.body?.gasWebAppUrl || '').trim();
+      const rawSecret = String(req.body?.gasApiSecret || '').trim();
+
+      const urlCheck = validateGasExecUrl(rawUrl);
+      if (!urlCheck.valid) {
+        res.status(400).json({ error: urlCheck.error || 'URL Web App Apps Script (/exec) tidak valid.' });
+        return;
+      }
+
+      const effectiveSecret = rawSecret || getEffectiveGasCredentials().apiSecret;
+      if (!effectiveSecret) {
         res.status(400).json({
-          error: 'GAS_WEB_APP_URL atau GAS_API_SECRET belum dikonfigurasi pada environment server.',
+          error: 'GAS_API_SECRET wajib diisi karena belum disetel pada environment server.',
         });
         return;
       }
-      const pingResult = await pingGasServer();
-      const db = await loadDatabase(true);
-      await withDbLock(async () => {
+
+      const pingResult = await pingGasServer({
+        webAppUrl: urlCheck.normalizedUrl,
+        apiSecret: effectiveSecret,
+      });
+
+      const updatedStatus = saveGasRuntimeConfig({
+        webAppUrl: urlCheck.normalizedUrl,
+        apiSecret: effectiveSecret,
+      });
+
+      const syncRes = await withDbLock(async () => {
+        const synced = await syncDatabaseWithGas();
         appendActivityLog(
-          db,
+          synced.db,
+          req.authUser!,
+          'GAS_CONFIG_SYNC',
+          `Menghubungkan & menyinkronkan URL Web App Apps Script (${updatedStatus.maskedUrl}).`,
+          pingResult.spreadsheetId || 'GAS',
+        );
+        await saveDatabase(synced.db);
+        return synced;
+      });
+
+      res.json({
+        ok: true,
+        gasStatus: updatedStatus,
+        syncInfo: getLastSyncInfo(),
+        direction: syncRes.direction,
+        spreadsheetId: pingResult.spreadsheetId || syncRes.spreadsheetId || '',
+        spreadsheetUrl: pingResult.spreadsheetUrl || syncRes.spreadsheetUrl || '',
+        timestamp: pingResult.timestamp || syncRes.syncedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      console.error('Save GAS config error:', err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal menghubungkan URL Web App Apps Script.',
+      });
+    }
+  });
+
+  app.post('/api/admin/test-gas', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const rawUrl = String(req.body?.gasWebAppUrl || '').trim();
+      const rawSecret = String(req.body?.gasApiSecret || '').trim();
+
+      if (rawUrl) {
+        const urlCheck = validateGasExecUrl(rawUrl);
+        if (!urlCheck.valid) {
+          res.status(400).json({ error: urlCheck.error || 'URL Web App Apps Script (/exec) tidak valid.' });
+          return;
+        }
+        const effectiveSecret = rawSecret || getEffectiveGasCredentials().apiSecret;
+        if (!effectiveSecret) {
+          res.status(400).json({
+            error: 'GAS_API_SECRET wajib diisi untuk menguji koneksi Apps Script.',
+          });
+          return;
+        }
+        const pingResult = await pingGasServer({
+          webAppUrl: urlCheck.normalizedUrl,
+          apiSecret: effectiveSecret,
+        });
+        const updatedStatus = saveGasRuntimeConfig({
+          webAppUrl: urlCheck.normalizedUrl,
+          apiSecret: effectiveSecret,
+        });
+        const syncRes = await withDbLock(async () => {
+          const synced = await syncDatabaseWithGas();
+          appendActivityLog(
+            synced.db,
+            req.authUser!,
+            'GAS_SYNC_TEST',
+            `Menguji & menyinkronkan bridge Google Apps Script (${updatedStatus.maskedUrl}) berhasil.`,
+            pingResult.spreadsheetId || 'GAS',
+          );
+          await saveDatabase(synced.db);
+          return synced;
+        });
+        res.json({
+          ok: true,
+          gasStatus: updatedStatus,
+          syncInfo: getLastSyncInfo(),
+          spreadsheetId: pingResult.spreadsheetId || syncRes.spreadsheetId || '',
+          spreadsheetUrl: pingResult.spreadsheetUrl || syncRes.spreadsheetUrl || '',
+          timestamp: pingResult.timestamp || syncRes.syncedAt || new Date().toISOString(),
+        });
+        return;
+      }
+
+      const status = getGasConfigStatus();
+      if (!status.configured) {
+        res.status(400).json({
+          error: 'Masukkan URL Web App Apps Script (/exec) dan GAS_API_SECRET terlebih dahulu.',
+        });
+        return;
+      }
+
+      const pingResult = await pingGasServer();
+      const syncRes = await withDbLock(async () => {
+        const synced = await syncDatabaseWithGas();
+        appendActivityLog(
+          synced.db,
           req.authUser!,
           'GAS_SYNC_TEST',
           'Menguji koneksi bridge Google Apps Script & Google Sheets berhasil.',
           pingResult.spreadsheetId || 'GAS',
         );
-        await saveDatabase(db);
+        await saveDatabase(synced.db);
+        return synced;
       });
       res.json({
         ok: true,
-        spreadsheetId: pingResult.spreadsheetId || '',
-        spreadsheetUrl: pingResult.spreadsheetUrl || '',
-        timestamp: pingResult.timestamp || new Date().toISOString(),
+        gasStatus: getGasConfigStatus(),
+        syncInfo: getLastSyncInfo(),
+        spreadsheetId: pingResult.spreadsheetId || syncRes.spreadsheetId || '',
+        spreadsheetUrl: pingResult.spreadsheetUrl || syncRes.spreadsheetUrl || '',
+        timestamp: pingResult.timestamp || syncRes.syncedAt || new Date().toISOString(),
       });
     } catch (err) {
       console.error('Test GAS connection error:', err);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Gagal terhubung ke server Google Apps Script.',
+      });
+    }
+  });
+
+  app.post('/api/admin/sync-now', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const status = getGasConfigStatus();
+      if (!status.configured) {
+        const db = await loadDatabase(true);
+        res.json({
+          ok: true,
+          mode: 'local',
+          totalUsers: db.USERS.length,
+          totalLogs: db.ACTIVITY_LOG.length,
+          gasStatus: status,
+          syncInfo: getLastSyncInfo(),
+          syncedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      const syncRes = await withDbLock(async () => syncDatabaseWithGas());
+      res.json({
+        ok: true,
+        mode: 'google-apps-script',
+        direction: syncRes.direction,
+        totalUsers: syncRes.db.USERS.length,
+        totalLogs: syncRes.db.ACTIVITY_LOG.length,
+        spreadsheetId: syncRes.spreadsheetId,
+        spreadsheetUrl: syncRes.spreadsheetUrl,
+        syncedAt: syncRes.syncedAt,
+        gasStatus: getGasConfigStatus(),
+        syncInfo: getLastSyncInfo(),
+      });
+    } catch (err) {
+      console.error('Manual sync error:', err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan data dengan Google Apps Script.',
       });
     }
   });

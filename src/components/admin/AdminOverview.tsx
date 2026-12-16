@@ -6,6 +6,7 @@ import {
   FolderKanban,
   Link2,
   PauseCircle,
+  RefreshCw,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -15,6 +16,9 @@ interface AdminOverviewProps {
   stats: DashboardStats | null;
   logs: ActivityLogRecord[];
   loading: boolean;
+  syncing?: boolean;
+  gasConnected?: boolean;
+  onSync?: () => void;
   onNavigateTab: (tab: 'members' | 'urls' | 'categories' | 'announcements') => void;
 }
 
@@ -22,6 +26,9 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   stats,
   logs,
   loading,
+  syncing = false,
+  gasConnected = false,
+  onSync,
   onNavigateTab,
 }) => {
   if (loading || !stats) {
@@ -92,13 +99,26 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       transition={{ duration: 0.4 }}
       className="space-y-8"
     >
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#831843] dark:text-[#FDF2F8]">
-          Ringkasan Portal Gardenind
-        </h1>
-        <p className="text-sm text-[#6D3B54] dark:text-[#FBCFE8]/75 mt-1">
-          Pantau statistik keanggotaan, pustaka URL digital, dan aktivitas terbaru pelanggan.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#831843] dark:text-[#FDF2F8]">
+            Ringkasan Portal Gardenind
+          </h1>
+          <p className="text-sm text-[#6D3B54] dark:text-[#FBCFE8]/75 mt-1">
+            Pantau statistik keanggotaan, pustaka URL digital, dan aktivitas terbaru pelanggan.
+          </p>
+        </div>
+        {onSync && (
+          <button
+            type="button"
+            onClick={onSync}
+            disabled={syncing}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white/90 dark:bg-[#1F0F19]/90 border border-[#BE185D]/20 dark:border-pink-400/25 text-xs font-semibold text-[#831843] dark:text-[#FBCFE8] hover:bg-[#FCE7F3] dark:hover:bg-[#291522] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {syncing ? 'Menyinkronkan...' : gasConnected ? 'Sinkron Apps Script' : 'Segarkan Data'}
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">

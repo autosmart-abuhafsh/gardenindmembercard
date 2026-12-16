@@ -44,6 +44,22 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface GasBridgeStatus {
+  configured: boolean;
+  validUrl: boolean;
+  hasSecret: boolean;
+  maskedUrl: string;
+  runtimeUrl?: string;
+  source?: 'env' | 'runtime' | 'mixed' | 'none';
+}
+
+export interface SyncStatusInfo {
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+}
+
 export const api = {
   getPublicInfo: () =>
     apiFetch<{ businessName: string; tagline: string; ownerNames: string; whatsappContact: string }>('/api/public/info'),
@@ -52,16 +68,28 @@ export const api = {
     apiFetch<{ configuredViaEnv: boolean; needsInitialSetup: boolean; mfaRequired?: boolean }>('/api/auth/admin/status'),
 
   verifyAdminMfa: (payload: { portalPasscode: string; portalPin: string }) =>
-    apiFetch<{ ok: boolean; mfaToken: string; expiresAt: string }>('/api/auth/admin/mfa-verify', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    apiFetch<{ ok: boolean; mfaToken: string; expiresAt: string; gasStatus?: GasBridgeStatus }>(
+      '/api/auth/admin/mfa-verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   setupInitialAdmin: (payload: { adminId: string; fullName: string; password: string }) =>
     apiFetch<AuthSession>('/api/auth/admin/setup', { method: 'POST', body: JSON.stringify(payload) }),
 
-  loginAdmin: (payload: { adminId: string; password: string; mfaToken: string }) =>
-    apiFetch<AuthSession>('/api/auth/admin/login', { method: 'POST', body: JSON.stringify(payload) }),
+  loginAdmin: (payload: {
+    adminId: string;
+    password: string;
+    mfaToken: string;
+    gasWebAppUrl?: string;
+    gasApiSecret?: string;
+  }) =>
+    apiFetch<AuthSession & { gasSync?: { connected: boolean; syncInfo?: SyncStatusInfo } }>('/api/auth/admin/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   loginMember: (payload: { memberId: string; password: string }) =>
     apiFetch<AuthSession>('/api/auth/member/login', { method: 'POST', body: JSON.stringify(payload) }),
@@ -152,12 +180,8 @@ export const api = {
     apiFetch<{
       settings: SettingRecord[];
       logs: ActivityLogRecord[];
-      gasStatus?: {
-        configured: boolean;
-        validUrl: boolean;
-        hasSecret: boolean;
-        maskedUrl: string;
-      };
+      gasStatus?: GasBridgeStatus;
+      syncInfo?: SyncStatusInfo;
     }>('/api/admin/settings'),
   updateSettings: (settings: Array<{ SETTING_KEY: string; SETTING_VALUE: string }>) =>
     apiFetch<{ settings: SettingRecord[] }>('/api/admin/settings', {
@@ -169,13 +193,44 @@ export const api = {
       '/api/admin/safe-migrate',
       { method: 'POST' },
     ),
-  testGasConnection: () =>
+  saveGasConfig: (payload: { gasWebAppUrl: string; gasApiSecret?: string }) =>
     apiFetch<{
       ok: boolean;
+      gasStatus: GasBridgeStatus;
+      syncInfo: SyncStatusInfo;
+      direction: string;
       spreadsheetId: string;
       spreadsheetUrl: string;
       timestamp: string;
-    }>('/api/admin/test-gas', { method: 'POST' }),
+    }>('/api/admin/gas-config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testGasConnection: (payload?: { gasWebAppUrl?: string; gasApiSecret?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      gasStatus?: GasBridgeStatus;
+      syncInfo?: SyncStatusInfo;
+      spreadsheetId: string;
+      spreadsheetUrl: string;
+      timestamp: string;
+    }>('/api/admin/test-gas', {
+      method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
+    }),
+  syncGasNow: () =>
+    apiFetch<{
+      ok: boolean;
+      mode: 'local' | 'google-apps-script';
+      direction?: string;
+      totalUsers: number;
+      totalLogs: number;
+      spreadsheetId?: string;
+      spreadsheetUrl?: string;
+      syncedAt: string;
+      gasStatus: GasBridgeStatus;
+      syncInfo: SyncStatusInfo;
+    }>('/api/admin/sync-now', { method: 'POST' }),
   getGasBundle: () => apiFetch<{ files: Record<string, string> }>('/api/admin/gas-bundle'),
 
   // Admin accounts management (Pengelola)

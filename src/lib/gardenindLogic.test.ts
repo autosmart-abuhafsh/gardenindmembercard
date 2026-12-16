@@ -325,5 +325,65 @@ test('authCrypto signs and verifies MFA and session tokens deterministically und
   }
 });
 
+import { isRemoteDatabaseEmpty, mergeDatabaseForInitialSync, validateGasExecUrl } from './gardenindLogic';
 
+test('validateGasExecUrl accepts valid /exec URLs and rejects /dev or untrusted hosts', () => {
+  const ok = validateGasExecUrl('  https://script.google.com/macros/s/AKfycbx123456/exec  ');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.normalizedUrl, 'https://script.google.com/macros/s/AKfycbx123456/exec');
 
+  const devErr = validateGasExecUrl('https://script.google.com/macros/s/AKfycbx123456/dev');
+  assert.equal(devErr.valid, false);
+  assert.match(devErr.error || '', /\/exec/);
+
+  const evilErr = validateGasExecUrl('https://evil.example.com/macros/s/abc/exec');
+  assert.equal(evilErr.valid, false);
+
+  const emptyErr = validateGasExecUrl('');
+  assert.equal(emptyErr.valid, false);
+});
+
+test('mergeDatabaseForInitialSync pushes local DB when remote Sheets is empty and pulls remote when populated', () => {
+  const baseLocal = safeMigrateDatabase({
+    USERS: [
+      {
+        ID: 'USR-0001',
+        MEMBER_ID: 'GDI-2026-0001',
+        FULL_NAME: 'Lokal Member',
+        PASSWORD_HASH: 'h',
+        PASSWORD_SALT: 's',
+        WHATSAPP: '0812',
+        ADDRESS: 'Batu',
+        CITY: 'Batu',
+        USER_ROLE: 'MEMBER',
+        MEMBERSHIP_STATUS: 'ACTIVE',
+        JOIN_DATE: '2026-12-01',
+        EXPIRY_DATE: '',
+        ADMIN_NOTE: '',
+        LAST_LOGIN: '',
+        CREATED_AT: '2026-12-01T00:00:00Z',
+        UPDATED_AT: '2026-12-01T00:00:00Z',
+      },
+    ],
+  }).db;
+
+  assert.equal(isRemoteDatabaseEmpty({ USERS: [], URL_LIBRARY: [], CATEGORIES: DEFAULT_CATEGORIES.map((c) => ({ ...c, STATUS: 'ACTIVE' as const, CREATED_AT: '' })) }), true);
+
+  const pushed = mergeDatabaseForInitialSync(baseLocal, { USERS: [], URL_LIBRARY: [] });
+  assert.equal(pushed.direction, 'pushed_local_to_remote');
+  assert.equal(pushed.needsRemoteWrite, true);
+  assert.equal(pushed.db.USERS[0].FULL_NAME, 'Lokal Member');
+
+  const pulled = mergeDatabaseForInitialSync(baseLocal, {
+    USERS: [
+      {
+        ...baseLocal.USERS[0],
+        ID: 'USR-0002',
+        MEMBER_ID: 'GDI-2026-0002',
+        FULL_NAME: 'Remote Member',
+      },
+    ],
+  });
+  assert.equal(pulled.direction, 'pulled_remote');
+  assert.equal(pulled.db.USERS[0].FULL_NAME, 'Remote Member');
+});

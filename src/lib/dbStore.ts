@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GardenindDatabase, PublicUser, UserRecord } from '../types/gardenind.js';
-import { generateSequentialCode, normalizeAdminId, safeMigrateDatabase } from './gardenindLogic.js';
+import {
+  generateSequentialCode,
+  isRemoteDatabaseEmpty,
+  mergeDatabaseForInitialSync,
+  normalizeAdminId,
+  safeMigrateDatabase,
+} from './gardenindLogic.js';
 import { hashPassword, verifyPassword } from './authCrypto.js';
 import { getGasConfigStatus, readDbFromGas, writeDbToGas } from './gasBridge.js';
 
@@ -9,11 +15,36 @@ const DATA_DIR = process.env.VERCEL
   ? '/tmp/gardenind-data'
   : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'gardenind-db.json');
-const GAS_CACHE_TTL_MS = 8000;
+const GAS_CACHE_TTL_MS = 1500;
 
 let mutexQueue: Promise<unknown> = Promise.resolve();
 let memoryCache: GardenindDatabase | null = null;
 let lastGasSyncAt = 0;
+let lastSyncedAtIso: string | null = null;
+let lastSyncError: string | null = null;
+let lastSpreadsheetId = '';
+let lastSpreadsheetUrl = '';
+let inflightLoadPromise: Promise<GardenindDatabase> | null = null;
+
+export interface SyncStatusInfo {
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+}
+
+export function getLastSyncInfo(): SyncStatusInfo {
+  return {
+    lastSyncedAt: lastSyncedAtIso,
+    lastSyncError,
+    spreadsheetId: lastSpreadsheetId,
+    spreadsheetUrl: lastSpreadsheetUrl,
+  };
+}
+
+export function invalidateDatabaseCache(): void {
+  lastGasSyncAt = 0;
+}
 
 export function withDbLock<T>(task: () => Promise<T> | T): Promise<T> {
   const next = mutexQueue.then(() => task());
@@ -366,6 +397,46 @@ export function writeDatabase(db: GardenindDatabase): void {
   writeLocalFile(db);
 }
 
+async function fetchRemoteAndSyncInternal(): Promise<GardenindDatabase> {
+  const remoteRes = await readDbFromGas();
+  if (remoteRes.spreadsheetId) lastSpreadsheetId = remoteRes.spreadsheetId;
+  if (remoteRes.spreadsheetUrl) lastSpreadsheetUrl = remoteRes.spreadsheetUrl;
+
+  const remote = remoteRes.data;
+  if (isRemoteDatabaseEmpty(remote)) {
+    const localBase = readLocalFile();
+    const seeded = safeMigrateDatabase(localBase, new Date().toISOString()).db;
+    ensurePrimaryAdminInDb(seeded);
+    const writeRes = await writeDbToGas(seeded);
+    if (writeRes.spreadsheetId) lastSpreadsheetId = writeRes.spreadsheetId;
+    if (writeRes.spreadsheetUrl) lastSpreadsheetUrl = writeRes.spreadsheetUrl;
+    memoryCache = seeded;
+    lastGasSyncAt = Date.now();
+    lastSyncedAtIso = writeRes.syncedAt || new Date().toISOString();
+    lastSyncError = null;
+    writeLocalFile(seeded);
+    return seeded;
+  }
+
+  const migrated = safeMigrateDatabase(remote, new Date().toISOString());
+  const addedPrimaryAdmin = ensurePrimaryAdminInDb(migrated.db);
+  if (addedPrimaryAdmin || migrated.addedCategories > 0 || migrated.addedSettings > 0) {
+    try {
+      const writeRes = await writeDbToGas(migrated.db);
+      if (writeRes.spreadsheetId) lastSpreadsheetId = writeRes.spreadsheetId;
+      if (writeRes.spreadsheetUrl) lastSpreadsheetUrl = writeRes.spreadsheetUrl;
+    } catch (err) {
+      console.warn('GAS schema/admin sync warning:', err instanceof Error ? err.message : err);
+    }
+  }
+  memoryCache = migrated.db;
+  lastGasSyncAt = Date.now();
+  lastSyncedAtIso = remoteRes.timestamp || new Date().toISOString();
+  lastSyncError = null;
+  writeLocalFile(migrated.db);
+  return migrated.db;
+}
+
 export async function loadDatabase(forceRemote = false): Promise<GardenindDatabase> {
   const gasStatus = getGasConfigStatus();
   if (!gasStatus.configured) {
@@ -379,45 +450,74 @@ export async function loadDatabase(forceRemote = false): Promise<GardenindDataba
     return memoryCache;
   }
 
-  try {
-    const remote = await readDbFromGas();
-    const isEmptyRemote =
-      (!remote.USERS || remote.USERS.length === 0) &&
-      (!remote.URL_LIBRARY || remote.URL_LIBRARY.length === 0);
+  if (inflightLoadPromise && !forceRemote) {
+    return inflightLoadPromise;
+  }
 
-    if (isEmptyRemote) {
-      const seeded = safeMigrateDatabase(createInitialSeedData(), new Date().toISOString()).db;
-      ensurePrimaryAdminInDb(seeded);
-      try {
-        await writeDbToGas(seeded);
-      } catch (err) {
-        console.warn('GAS initial seed write warning:', err instanceof Error ? err.message : err);
-      }
-      memoryCache = seeded;
-      lastGasSyncAt = Date.now();
-      writeLocalFile(seeded);
-      return seeded;
-    }
-
-    const migrated = safeMigrateDatabase(remote, new Date().toISOString()).db;
-    const addedPrimaryAdmin = ensurePrimaryAdminInDb(migrated);
-    if (addedPrimaryAdmin) {
-      try {
-        await writeDbToGas(migrated);
-      } catch (err) {
-        console.warn('GAS primary admin seed warning:', err instanceof Error ? err.message : err);
-      }
-    }
-    memoryCache = migrated;
-    lastGasSyncAt = Date.now();
-    writeLocalFile(migrated);
-    return migrated;
-  } catch (err) {
-    console.warn('Google Apps Script read fallback ke cache lokal:', err instanceof Error ? err.message : err);
+  const task = fetchRemoteAndSyncInternal().catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastSyncError = msg;
+    console.warn('Google Apps Script read fallback ke cache lokal:', msg);
     const local = readLocalFile();
     memoryCache = local;
     return local;
+  });
+
+  if (!forceRemote) {
+    inflightLoadPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (inflightLoadPromise === task) {
+        inflightLoadPromise = null;
+      }
+    }
   }
+
+  return task;
+}
+
+export async function syncDatabaseWithGas(): Promise<{
+  db: GardenindDatabase;
+  direction: 'pushed_local_to_remote' | 'pulled_remote';
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  syncedAt: string;
+}> {
+  const gasStatus = getGasConfigStatus();
+  if (!gasStatus.configured) {
+    throw new Error('URL Web App Apps Script (/exec) atau GAS_API_SECRET belum dikonfigurasi.');
+  }
+
+  const localDb = readLocalFile();
+  const remoteRes = await readDbFromGas();
+  if (remoteRes.spreadsheetId) lastSpreadsheetId = remoteRes.spreadsheetId;
+  if (remoteRes.spreadsheetUrl) lastSpreadsheetUrl = remoteRes.spreadsheetUrl;
+
+  const merged = mergeDatabaseForInitialSync(localDb, remoteRes.data, new Date().toISOString());
+  const addedAdmin = ensurePrimaryAdminInDb(merged.db);
+  let syncedAt = remoteRes.timestamp || new Date().toISOString();
+
+  if (merged.needsRemoteWrite || addedAdmin) {
+    const writeRes = await writeDbToGas(merged.db);
+    if (writeRes.spreadsheetId) lastSpreadsheetId = writeRes.spreadsheetId;
+    if (writeRes.spreadsheetUrl) lastSpreadsheetUrl = writeRes.spreadsheetUrl;
+    if (writeRes.syncedAt) syncedAt = writeRes.syncedAt;
+  }
+
+  memoryCache = merged.db;
+  lastGasSyncAt = Date.now();
+  lastSyncedAtIso = syncedAt;
+  lastSyncError = null;
+  writeLocalFile(merged.db);
+
+  return {
+    db: merged.db,
+    direction: merged.direction,
+    spreadsheetId: lastSpreadsheetId,
+    spreadsheetUrl: lastSpreadsheetUrl,
+    syncedAt,
+  };
 }
 
 export async function saveDatabase(db: GardenindDatabase): Promise<void> {
@@ -426,8 +526,17 @@ export async function saveDatabase(db: GardenindDatabase): Promise<void> {
 
   const gasStatus = getGasConfigStatus();
   if (gasStatus.configured) {
-    await writeDbToGas(db);
-    lastGasSyncAt = Date.now();
+    try {
+      const writeRes = await writeDbToGas(db);
+      if (writeRes.spreadsheetId) lastSpreadsheetId = writeRes.spreadsheetId;
+      if (writeRes.spreadsheetUrl) lastSpreadsheetUrl = writeRes.spreadsheetUrl;
+      lastGasSyncAt = Date.now();
+      lastSyncedAtIso = writeRes.syncedAt || new Date().toISOString();
+      lastSyncError = null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastSyncError = msg;
+      throw err;
+    }
   }
 }
-

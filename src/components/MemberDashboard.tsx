@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
@@ -64,30 +64,70 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [urls, setUrls] = useState<UrlLibraryRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const syncingRef = useRef(false);
+
+  const applyMemberSnapshot = useCallback((data: Awaited<ReturnType<typeof api.getMemberDashboard>>) => {
+    setMemberInfo(data.member);
+    setSummary(data.summary);
+    setCategories(data.categories);
+    setUrls(data.urls);
+    setAnnouncements(data.announcements);
+  }, []);
 
   const loadMemberData = useCallback(async () => {
     setLoading(true);
     try {
       const data = await api.getMemberDashboard();
-      setMemberInfo(data.member);
-      setSummary(data.summary);
-      setCategories(data.categories);
-      setUrls(data.urls);
-      setAnnouncements(data.announcements);
+      applyMemberSnapshot(data);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Gagal memuat data portal member.');
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [applyMemberSnapshot, onToast]);
+
+  const silentRefreshMember = useCallback(async () => {
+    if (syncingRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    syncingRef.current = true;
+    try {
+      const data = await api.getMemberDashboard();
+      applyMemberSnapshot(data);
+    } catch {
+      // Ignore silent background polling errors
+    } finally {
+      syncingRef.current = false;
+    }
+  }, [applyMemberSnapshot]);
 
   useEffect(() => {
     loadMemberData();
   }, [loadMemberData]);
 
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void silentRefreshMember();
+    }, 15000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void silentRefreshMember();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [silentRefreshMember]);
+
   const selectTab = (tab: MemberTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    void silentRefreshMember();
   };
 
   return (

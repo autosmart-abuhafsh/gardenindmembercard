@@ -48,16 +48,28 @@ function doPost(e) {
     }
 
     if (action === 'readAll') {
-      runSafeSetup();
-      var db = {
-        USERS: readSheetClean_('USERS'),
-        URL_LIBRARY: readSheetClean_('URL_LIBRARY'),
-        CATEGORIES: readSheetClean_('CATEGORIES'),
-        ANNOUNCEMENTS: readSheetClean_('ANNOUNCEMENTS'),
-        ACTIVITY_LOG: readSheetClean_('ACTIVITY_LOG'),
-        SETTINGS: readSheetClean_('SETTINGS')
-      };
-      return jsonOutputGas_({ ok: true, data: db });
+      var readLock = LockService.getScriptLock();
+      readLock.waitLock(30000);
+      try {
+        var readSetup = runSafeSetup();
+        var db = {
+          USERS: readSheetClean_('USERS'),
+          URL_LIBRARY: readSheetClean_('URL_LIBRARY'),
+          CATEGORIES: readSheetClean_('CATEGORIES'),
+          ANNOUNCEMENTS: readSheetClean_('ANNOUNCEMENTS'),
+          ACTIVITY_LOG: readSheetClean_('ACTIVITY_LOG'),
+          SETTINGS: readSheetClean_('SETTINGS')
+        };
+        return jsonOutputGas_({
+          ok: true,
+          spreadsheetId: readSetup.spreadsheetId,
+          spreadsheetUrl: readSetup.spreadsheetUrl,
+          timestamp: new Date().toISOString(),
+          data: db
+        });
+      } finally {
+        readLock.releaseLock();
+      }
     }
 
     if (action === 'writeAll') {
@@ -65,7 +77,7 @@ function doPost(e) {
       var lock = LockService.getScriptLock();
       lock.waitLock(30000);
       try {
-        runSafeSetup();
+        var writeSetup = runSafeSetup();
         var ss = getOrCreateSpreadsheet_();
         var tableNames = Object.keys(SHEET_SCHEMAS);
         for (var i = 0; i < tableNames.length; i++) {
@@ -75,7 +87,13 @@ function doPost(e) {
             writeSheetObjects_(ss, tableName, SHEET_SCHEMAS[tableName], rows);
           }
         }
-        return jsonOutputGas_({ ok: true, syncedAt: new Date().toISOString() });
+        SpreadsheetApp.flush();
+        return jsonOutputGas_({
+          ok: true,
+          spreadsheetId: writeSetup.spreadsheetId,
+          spreadsheetUrl: writeSetup.spreadsheetUrl,
+          syncedAt: new Date().toISOString()
+        });
       } finally {
         lock.releaseLock();
       }
@@ -85,6 +103,22 @@ function doPost(e) {
   } catch (err) {
     return jsonOutputGas_({ ok: false, error: err && err.message ? err.message : String(err) });
   }
+}
+
+var DATE_ONLY_COLUMNS_GAS_ = {
+  JOIN_DATE: true,
+  EXPIRY_DATE: true,
+  PUBLICATION_DATE: true
+};
+
+function formatCellValueGas_(headerName, val, timeZone) {
+  if (val instanceof Date) {
+    if (DATE_ONLY_COLUMNS_GAS_[headerName]) {
+      return Utilities.formatDate(val, timeZone || 'Asia/Jakarta', 'yyyy-MM-dd');
+    }
+    return val.toISOString();
+  }
+  return val;
 }
 
 function readSheetClean_(sheetName) {
@@ -110,10 +144,14 @@ function readSheetClean_(sheetName) {
 function writeSheetObjects_(ss, sheetName, headers, records) {
   var sheet = ensureSheetAndHeaders_(ss, sheetName, headers);
   var maxRows = sheet.getLastRow();
-  if (maxRows > 1) {
-    sheet.getRange(2, 1, maxRows - 1, Math.max(headers.length, sheet.getLastColumn())).clearContent();
+  var maxCols = Math.max(headers.length, sheet.getLastColumn());
+
+  if (!records || records.length === 0) {
+    if (maxRows > 1) {
+      sheet.getRange(2, 1, maxRows - 1, maxCols).clearContent();
+    }
+    return;
   }
-  if (!records || records.length === 0) return;
 
   var matrix = [];
   for (var r = 0; r < records.length; r++) {
@@ -121,11 +159,27 @@ function writeSheetObjects_(ss, sheetName, headers, records) {
     var line = [];
     for (var c = 0; c < headers.length; c++) {
       var val = rec[headers[c]];
-      line.push(val === undefined || val === null ? '' : val);
+      if (headers[c] === 'DISPLAY_ORDER') {
+        line.push(val === undefined || val === null || val === '' ? 1 : Number(val) || 1);
+      } else {
+        line.push(val === undefined || val === null ? '' : String(val));
+      }
     }
     matrix.push(line);
   }
-  sheet.getRange(2, 1, matrix.length, headers.length).setValues(matrix);
+
+  var targetRange = sheet.getRange(2, 1, matrix.length, headers.length);
+  targetRange.setNumberFormat('@');
+  var orderIdx = headers.indexOf('DISPLAY_ORDER');
+  if (orderIdx !== -1) {
+    sheet.getRange(2, orderIdx + 1, matrix.length, 1).setNumberFormat('0');
+  }
+  targetRange.setValues(matrix);
+
+  var expectedLastRow = matrix.length + 1;
+  if (maxRows > expectedLastRow) {
+    sheet.getRange(expectedLastRow + 1, 1, maxRows - expectedLastRow, maxCols).clearContent();
+  }
 }
 
 function computePasswordHashGas_(password, salt) {
@@ -158,13 +212,14 @@ function readSheetAsObjects_(sheetName) {
   var values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
   var headers = values[0];
+  var timeZone = ss.getSpreadsheetTimeZone();
   var list = [];
   for (var r = 1; r < values.length; r++) {
     var row = values[r];
     if (!row[0] && !row[1]) continue;
     var obj = { _rowIndex: r + 1 };
     for (var c = 0; c < headers.length; c++) {
-      obj[headers[c]] = row[c] instanceof Date ? row[c].toISOString().slice(0, 10) : row[c];
+      obj[headers[c]] = formatCellValueGas_(headers[c], row[c], timeZone);
     }
     list.push(obj);
   }

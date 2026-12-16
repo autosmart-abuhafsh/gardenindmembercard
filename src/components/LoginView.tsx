@@ -3,15 +3,17 @@ import { motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowLeft,
+  CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Lock,
   LockOpen,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, type GasBridgeStatus } from '../services/api';
 import type { AuthSession } from '../types/gardenind';
 import { BrandMark } from './BrandMark';
 import { ThemeToggle } from './ThemeToggle';
@@ -48,6 +50,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [mfaLoading, setMfaLoading] = useState(false);
   const [mfaError, setMfaError] = useState<string | null>(null);
 
+  // Post-MFA direct Google Apps Script (/exec) sync inputs
+  const [mfaGasStatus, setMfaGasStatus] = useState<GasBridgeStatus | null>(null);
+  const [gasUrlInput, setGasUrlInput] = useState('');
+  const [gasSecretInput, setGasSecretInput] = useState('');
+  const [showGasSecret, setShowGasSecret] = useState(false);
+  const [showGasEditor, setShowGasEditor] = useState(false);
+
   useEffect(() => {
     setError(null);
     setPassword('');
@@ -58,6 +67,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setShowMfaPasscode(false);
     setShowMfaPin(false);
     setMfaError(null);
+    setMfaGasStatus(null);
+    setGasUrlInput('');
+    setGasSecretInput('');
+    setShowGasSecret(false);
+    setShowGasEditor(false);
     setIdentifier('');
   }, [mode]);
 
@@ -71,6 +85,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
         portalPin: mfaPin.trim(),
       });
       setMfaToken(res.mfaToken);
+      setMfaGasStatus(res.gasStatus ?? null);
+      setGasUrlInput(res.gasStatus?.runtimeUrl || '');
+      setShowGasEditor(!res.gasStatus?.configured);
       setMfaPasscode('');
       setMfaPin('');
       setShowMfaPasscode(false);
@@ -89,6 +106,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setPassword('');
     setError(null);
     setMfaError(null);
+    setMfaGasStatus(null);
+    setGasUrlInput('');
+    setGasSecretInput('');
+    setShowGasSecret(false);
+    setShowGasEditor(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -107,6 +129,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
           adminId: identifier.trim(),
           password,
           mfaToken: mfaToken!,
+          ...(gasUrlInput.trim() ? { gasWebAppUrl: gasUrlInput.trim() } : {}),
+          ...(gasSecretInput.trim() ? { gasApiSecret: gasSecretInput.trim() } : {}),
         });
         onLoginSuccess(session);
       } else {
@@ -325,6 +349,86 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
               </div>
 
+              {mode === 'admin' && (
+                <div className="rounded-xl border border-[#BE185D]/20 dark:border-pink-400/20 bg-[#FFF7FA] dark:bg-[#140910]/80 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Link2 className="w-4 h-4 text-[#BE185D] dark:text-[#F472B6] shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-[#831843] dark:text-[#FDF2F8] truncate">
+                        Sinkronisasi Apps Script (URL /exec)
+                      </span>
+                    </div>
+                    {mfaGasStatus?.configured && (
+                      <button
+                        type="button"
+                        onClick={() => setShowGasEditor((prev) => !prev)}
+                        className="text-[11px] font-semibold text-[#BE185D] dark:text-[#F472B6] hover:underline whitespace-nowrap cursor-pointer"
+                      >
+                        {showGasEditor ? 'Tutup' : 'Ubah URL'}
+                      </button>
+                    )}
+                  </div>
+
+                  {mfaGasStatus?.configured && !showGasEditor ? (
+                    <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-200">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate font-mono">{mfaGasStatus.maskedUrl}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div>
+                        <label htmlFor="login-gas-url" className="block text-xs font-medium mb-1">
+                          URL Web App Apps Script (/exec)
+                        </label>
+                        <input
+                          id="login-gas-url"
+                          type="url"
+                          value={gasUrlInput}
+                          onChange={(e) => setGasUrlInput(e.target.value)}
+                          placeholder="https://script.google.com/macros/s/.../exec"
+                          className="w-full px-3 py-2 rounded-lg border border-[#BE185D]/25 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#BE185D]"
+                        />
+                      </div>
+
+                      {(!mfaGasStatus?.hasSecret || gasUrlInput.trim().length > 0) && (
+                        <div>
+                          <label htmlFor="login-gas-secret" className="block text-xs font-medium mb-1">
+                            GAS_API_SECRET {mfaGasStatus?.hasSecret ? '(Opsional jika tidak diubah)' : ''}
+                          </label>
+                          <div className="relative">
+                            <input
+                              id="login-gas-secret"
+                              type={showGasSecret ? 'text' : 'password'}
+                              autoComplete="off"
+                              value={gasSecretInput}
+                              onChange={(e) => setGasSecretInput(e.target.value)}
+                              placeholder={
+                                mfaGasStatus?.hasSecret
+                                  ? 'Sudah aktif di server'
+                                  : 'Masukkan GAS_API_SECRET'
+                              }
+                              className="w-full pl-3 pr-10 py-2 rounded-lg border border-[#BE185D]/25 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#BE185D]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowGasSecret((prev) => !prev)}
+                              aria-label={showGasSecret ? 'Sembunyikan GAS API Secret' : 'Tampilkan GAS API Secret'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6D3B54] dark:text-[#FBCFE8]/70 cursor-pointer"
+                            >
+                              {showGasSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/70 leading-relaxed">
+                        Tempel URL <span className="font-mono">/exec</span> agar login langsung tersinkron dengan database Google Sheets di semua perangkat.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={loading}
@@ -337,9 +441,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 )}
                 <span>
                   {loading
-                    ? 'Memverifikasi...'
+                    ? 'Memverifikasi & Menyinkronkan...'
                     : mode === 'admin'
-                      ? 'Masuk sebagai Admin'
+                      ? gasUrlInput.trim()
+                        ? 'Sinkronkan & Masuk Admin'
+                        : 'Masuk sebagai Admin'
                       : 'Masuk sebagai Member'}
                 </span>
               </button>

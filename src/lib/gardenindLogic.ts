@@ -185,6 +185,101 @@ export function maskGasUrl(rawUrl: string): string {
   }
 }
 
+export function validateGasExecUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl: string;
+  error?: string;
+} {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: 'URL Web App Apps Script (/exec) wajib diisi.',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: 'Format URL tidak valid. Contoh: https://script.google.com/macros/s/.../exec',
+    };
+  }
+  if (parsed.protocol !== 'https:') {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: 'URL Apps Script harus menggunakan protokol HTTPS.',
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_GAS_HOSTS.has(host)) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: 'URL harus berasal dari domain resmi script.google.com.',
+    };
+  }
+  if (host === 'script.google.com') {
+    if (parsed.pathname.endsWith('/dev')) {
+      return {
+        valid: false,
+        normalizedUrl: '',
+        error: 'Gunakan URL deployment produksi yang berakhiran /exec (bukan /dev).',
+      };
+    }
+    if (!parsed.pathname.endsWith('/exec')) {
+      return {
+        valid: false,
+        normalizedUrl: '',
+        error: 'URL Web App Apps Script harus berakhiran /exec.',
+      };
+    }
+  }
+  return {
+    valid: true,
+    normalizedUrl: parsed.toString(),
+  };
+}
+
+export function isRemoteDatabaseEmpty(remote: Partial<GardenindDatabase> | null | undefined): boolean {
+  if (!remote) return true;
+  const usersCount = Array.isArray(remote.USERS) ? remote.USERS.length : 0;
+  const urlsCount = Array.isArray(remote.URL_LIBRARY) ? remote.URL_LIBRARY.length : 0;
+  const annCount = Array.isArray(remote.ANNOUNCEMENTS) ? remote.ANNOUNCEMENTS.length : 0;
+  const logsCount = Array.isArray(remote.ACTIVITY_LOG) ? remote.ACTIVITY_LOG.length : 0;
+  return usersCount === 0 && urlsCount === 0 && annCount === 0 && logsCount === 0;
+}
+
+export function mergeDatabaseForInitialSync(
+  localDb: GardenindDatabase,
+  remotePartial: Partial<GardenindDatabase>,
+  nowIso = new Date().toISOString(),
+): {
+  db: GardenindDatabase;
+  direction: 'pushed_local_to_remote' | 'pulled_remote';
+  needsRemoteWrite: boolean;
+} {
+  if (isRemoteDatabaseEmpty(remotePartial)) {
+    const migratedLocal = safeMigrateDatabase(localDb, nowIso).db;
+    return {
+      db: migratedLocal,
+      direction: 'pushed_local_to_remote',
+      needsRemoteWrite: true,
+    };
+  }
+
+  const migratedRemote = safeMigrateDatabase(remotePartial, nowIso);
+  return {
+    db: migratedRemote.db,
+    direction: 'pulled_remote',
+    needsRemoteWrite: migratedRemote.addedCategories > 0 || migratedRemote.addedSettings > 0,
+  };
+}
+
 export function computeEffectiveMemberStatus(user: Pick<UserRecord, 'MEMBERSHIP_STATUS' | 'EXPIRY_DATE'>, nowDate = new Date()): MembershipStatus {
   if (user.MEMBERSHIP_STATUS !== 'ACTIVE') {
     return user.MEMBERSHIP_STATUS;

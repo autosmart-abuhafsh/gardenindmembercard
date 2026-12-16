@@ -1,42 +1,163 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { GardenindDatabase } from '../types/gardenind.js';
-import { isValidGasWebAppUrl, maskGasUrl } from './gardenindLogic.js';
+import { isValidGasWebAppUrl, maskGasUrl, validateGasExecUrl } from './gardenindLogic.js';
+
+const DATA_DIR = process.env.VERCEL
+  ? '/tmp/gardenind-data'
+  : path.resolve(process.cwd(), 'data');
+const GAS_CONFIG_FILE = path.join(DATA_DIR, 'gas-config.json');
+
+interface GasRuntimeConfig {
+  webAppUrl: string;
+  apiSecret: string;
+  updatedAt: string;
+}
 
 export interface GasConfigStatus {
   configured: boolean;
   validUrl: boolean;
   hasSecret: boolean;
   maskedUrl: string;
+  runtimeUrl: string;
+  source: 'env' | 'runtime' | 'mixed' | 'none';
+}
+
+let runtimeConfigCache: GasRuntimeConfig | null | undefined = undefined;
+
+function readRuntimeConfig(): GasRuntimeConfig | null {
+  if (runtimeConfigCache !== undefined) return runtimeConfigCache;
+  try {
+    if (!fs.existsSync(GAS_CONFIG_FILE)) {
+      runtimeConfigCache = null;
+      return null;
+    }
+    const raw = fs.readFileSync(GAS_CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<GasRuntimeConfig>;
+    const normalized: GasRuntimeConfig = {
+      webAppUrl: String(parsed.webAppUrl || '').trim(),
+      apiSecret: String(parsed.apiSecret || '').trim(),
+      updatedAt: String(parsed.updatedAt || ''),
+    };
+    runtimeConfigCache = normalized;
+    return normalized;
+  } catch {
+    runtimeConfigCache = null;
+    return null;
+  }
+}
+
+function writeRuntimeConfig(config: GasRuntimeConfig): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const uniqueSuffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  const tempFile = `${GAS_CONFIG_FILE}.${uniqueSuffix}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(config, null, 2), 'utf8');
+  fs.renameSync(tempFile, GAS_CONFIG_FILE);
+  runtimeConfigCache = config;
+}
+
+export function getEffectiveGasCredentials(): {
+  webAppUrl: string;
+  apiSecret: string;
+  source: 'env' | 'runtime' | 'mixed' | 'none';
+  runtimeUrl: string;
+} {
+  const runtime = readRuntimeConfig();
+  const envUrl = process.env.GAS_WEB_APP_URL?.trim() || '';
+  const envSecret = process.env.GAS_API_SECRET?.trim() || '';
+  const rtUrl = runtime?.webAppUrl?.trim() || '';
+  const rtSecret = runtime?.apiSecret?.trim() || '';
+
+  const webAppUrl = rtUrl || envUrl;
+  const apiSecret = rtSecret || envSecret;
+
+  let source: 'env' | 'runtime' | 'mixed' | 'none' = 'none';
+  const hasRt = Boolean(rtUrl || rtSecret);
+  const hasEnv = Boolean(envUrl || envSecret);
+  if (rtUrl && rtSecret) source = 'runtime';
+  else if (hasRt && hasEnv) source = 'mixed';
+  else if (hasRt) source = 'runtime';
+  else if (hasEnv) source = 'env';
+
+  return { webAppUrl, apiSecret, source, runtimeUrl: rtUrl };
+}
+
+export function saveGasRuntimeConfig(input: { webAppUrl?: string; apiSecret?: string }): GasConfigStatus {
+  const current = readRuntimeConfig();
+  const nextUrlRaw = input.webAppUrl !== undefined ? String(input.webAppUrl).trim() : (current?.webAppUrl || '');
+  const nextSecret = input.apiSecret !== undefined && String(input.apiSecret).trim().length > 0
+    ? String(input.apiSecret).trim()
+    : (current?.apiSecret || '');
+
+  if (nextUrlRaw) {
+    const check = validateGasExecUrl(nextUrlRaw);
+    if (!check.valid) {
+      throw new Error(check.error || 'URL Web App Apps Script tidak valid.');
+    }
+    writeRuntimeConfig({
+      webAppUrl: check.normalizedUrl,
+      apiSecret: nextSecret,
+      updatedAt: new Date().toISOString(),
+    });
+  } else {
+    writeRuntimeConfig({
+      webAppUrl: '',
+      apiSecret: nextSecret,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  return getGasConfigStatus();
+}
+
+export function clearGasRuntimeConfig(): void {
+  runtimeConfigCache = null;
+  try {
+    if (fs.existsSync(GAS_CONFIG_FILE)) {
+      fs.unlinkSync(GAS_CONFIG_FILE);
+    }
+  } catch {
+    // Ignore file cleanup errors
+  }
 }
 
 export function getGasConfigStatus(): GasConfigStatus {
-  const rawUrl = process.env.GAS_WEB_APP_URL?.trim() || '';
-  const secret = process.env.GAS_API_SECRET?.trim() || '';
-  const validUrl = isValidGasWebAppUrl(rawUrl);
-  const hasSecret = secret.length > 0;
+  const { webAppUrl, apiSecret, source, runtimeUrl } = getEffectiveGasCredentials();
+  const validUrl = isValidGasWebAppUrl(webAppUrl);
+  const hasSecret = apiSecret.length > 0;
   return {
     configured: validUrl && hasSecret,
     validUrl,
     hasSecret,
-    maskedUrl: validUrl ? maskGasUrl(rawUrl) : '',
+    maskedUrl: validUrl ? maskGasUrl(webAppUrl) : '',
+    runtimeUrl: isValidGasWebAppUrl(runtimeUrl) ? runtimeUrl : '',
+    source,
   };
 }
 
 async function postToGas<T>(
   action: 'ping' | 'readAll' | 'writeAll',
   payload?: unknown,
+  override?: { webAppUrl?: string; apiSecret?: string },
 ): Promise<T> {
-  const rawUrl = process.env.GAS_WEB_APP_URL?.trim() || '';
-  const secret = process.env.GAS_API_SECRET?.trim() || '';
+  const effective = getEffectiveGasCredentials();
+  const rawUrl = (override?.webAppUrl !== undefined ? override.webAppUrl : effective.webAppUrl).trim();
+  const secret = (override?.apiSecret !== undefined && override.apiSecret.trim()
+    ? override.apiSecret
+    : effective.apiSecret
+  ).trim();
 
   if (!isValidGasWebAppUrl(rawUrl)) {
-    throw new Error('GAS_WEB_APP_URL belum disetel atau bukan domain resmi script.google.com HTTPS.');
+    throw new Error('URL Web App Apps Script (/exec) belum disetel atau bukan domain resmi script.google.com HTTPS.');
   }
   if (!secret) {
-    throw new Error('GAS_API_SECRET belum disetel pada environment server.');
+    throw new Error('GAS_API_SECRET belum disetel. Masukkan kunci secret yang sama dengan Script Properties Apps Script.');
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), 20000);
 
   try {
     const response = await fetch(rawUrl, {
@@ -66,7 +187,7 @@ async function postToGas<T>(
     return parsed as T;
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Koneksi ke Google Apps Script melebihi batas waktu (14 detik).');
+      throw new Error('Koneksi ke Google Apps Script melebihi batas waktu (20 detik).');
     }
     throw err;
   } finally {
@@ -74,20 +195,48 @@ async function postToGas<T>(
   }
 }
 
-export async function pingGasServer(): Promise<{
+export async function pingGasServer(override?: {
+  webAppUrl?: string;
+  apiSecret?: string;
+}): Promise<{
   ok: boolean;
   spreadsheetId?: string;
   spreadsheetUrl?: string;
   timestamp?: string;
 }> {
-  return postToGas('ping');
+  return postToGas('ping', undefined, override);
 }
 
-export async function readDbFromGas(): Promise<Partial<GardenindDatabase>> {
-  const res = await postToGas<{ ok: boolean; data: Partial<GardenindDatabase> }>('readAll');
-  return res.data || {};
+export async function readDbFromGas(): Promise<{
+  data: Partial<GardenindDatabase>;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  timestamp?: string;
+}> {
+  const res = await postToGas<{
+    ok: boolean;
+    data: Partial<GardenindDatabase>;
+    spreadsheetId?: string;
+    spreadsheetUrl?: string;
+    timestamp?: string;
+  }>('readAll');
+  return {
+    data: res.data || {},
+    spreadsheetId: res.spreadsheetId,
+    spreadsheetUrl: res.spreadsheetUrl,
+    timestamp: res.timestamp,
+  };
 }
 
-export async function writeDbToGas(db: GardenindDatabase): Promise<void> {
-  await postToGas<{ ok: boolean; syncedAt?: string }>('writeAll', db);
+export async function writeDbToGas(db: GardenindDatabase): Promise<{
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+}> {
+  return postToGas<{
+    ok: boolean;
+    spreadsheetId?: string;
+    spreadsheetUrl?: string;
+    syncedAt?: string;
+  }>('writeAll', db);
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FolderKanban,
   LayoutDashboard,
@@ -6,11 +6,12 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  RefreshCw,
   Settings,
   Users,
   X,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, type GasBridgeStatus, type SyncStatusInfo } from '../services/api';
 import type {
   ActivityLogRecord,
   AnnouncementRecord,
@@ -23,7 +24,7 @@ import type {
 import { BrandMark } from './BrandMark';
 import { ThemeToggle } from './ThemeToggle';
 import { AdminOverview } from './admin/AdminOverview';
-import { AdminSettings, type GasBridgeStatus } from './admin/AdminSettings';
+import { AdminSettings } from './admin/AdminSettings';
 import { AnnouncementManagement } from './admin/AnnouncementManagement';
 import { CategoryManagement } from './admin/CategoryManagement';
 import { MemberManagement } from './admin/MemberManagement';
@@ -58,9 +59,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [logs, setLogs] = useState<ActivityLogRecord[]>([]);
+  const [settingsLogs, setSettingsLogs] = useState<ActivityLogRecord[]>([]);
   const [members, setMembers] = useState<PublicUser[]>([]);
   const [admins, setAdmins] = useState<PublicUser[]>([]);
   const [urls, setUrls] = useState<UrlLibraryRecord[]>([]);
@@ -68,42 +71,103 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [settings, setSettings] = useState<SettingRecord[]>([]);
   const [gasStatus, setGasStatus] = useState<GasBridgeStatus | undefined>(undefined);
+  const [syncInfo, setSyncInfo] = useState<SyncStatusInfo | undefined>(undefined);
+
+  const syncingInFlightRef = useRef(false);
+
+  const fetchDashboardSnapshot = useCallback(async () => {
+    const [ov, mem, adm, u, cat, ann, set] = await Promise.all([
+      api.getAdminOverview(),
+      api.getMembers(),
+      api.getAdmins(),
+      api.getUrls(),
+      api.getCategories(),
+      api.getAnnouncements(),
+      api.getSettings(),
+    ]);
+    setStats(ov.stats);
+    setLogs(ov.recentLogs);
+    setMembers(mem.members);
+    setAdmins(adm.admins);
+    setUrls(u.urls);
+    setCategories(cat.categories);
+    setAnnouncements(ann.announcements);
+    setSettings(set.settings);
+    setSettingsLogs(set.logs);
+    setGasStatus(set.gasStatus);
+    setSyncInfo(set.syncInfo);
+  }, []);
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, mem, adm, u, cat, ann, set] = await Promise.all([
-        api.getAdminOverview(),
-        api.getMembers(),
-        api.getAdmins(),
-        api.getUrls(),
-        api.getCategories(),
-        api.getAnnouncements(),
-        api.getSettings(),
-      ]);
-      setStats(ov.stats);
-      setLogs(ov.recentLogs);
-      setMembers(mem.members);
-      setAdmins(adm.admins);
-      setUrls(u.urls);
-      setCategories(cat.categories);
-      setAnnouncements(ann.announcements);
-      setSettings(set.settings);
-      setGasStatus(set.gasStatus);
+      await fetchDashboardSnapshot();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Gagal memuat data dashboard Admin.');
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [fetchDashboardSnapshot, onToast]);
+
+  const silentRefreshData = useCallback(async () => {
+    if (syncingInFlightRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    syncingInFlightRef.current = true;
+    try {
+      await fetchDashboardSnapshot();
+    } catch {
+      // Ignore silent background polling errors
+    } finally {
+      syncingInFlightRef.current = false;
+    }
+  }, [fetchDashboardSnapshot]);
+
+  const handleManualSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await api.syncGasNow();
+      await fetchDashboardSnapshot();
+      onToast(
+        'success',
+        res.mode === 'google-apps-script'
+          ? `Sinkronisasi Apps Script berhasil (${res.totalUsers} akun, ${res.totalLogs} log).`
+          : `Data lokal disegarkan (${res.totalUsers} akun, ${res.totalLogs} log).`,
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Gagal menyinkronkan data.');
+    } finally {
+      setSyncing(false);
+    }
+  }, [fetchDashboardSnapshot, onToast]);
 
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
 
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void silentRefreshData();
+    }, 12000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void silentRefreshData();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [silentRefreshData]);
+
   const selectTab = (tab: AdminTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    void silentRefreshData();
   };
 
   return (
@@ -235,6 +299,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="font-mono text-[#BE185D] dark:text-[#F9A8D4]">({user.MEMBER_ID})</span>
             </div>
             <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#BE185D]/20 dark:border-pink-400/25 text-xs font-semibold text-[#831843] dark:text-[#FBCFE8] hover:bg-[#FCE7F3] dark:hover:bg-[#291522] cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {syncing ? 'Sinkronisasi...' : 'Sinkronkan'}
+              </button>
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
               <button
                 type="button"
@@ -255,6 +328,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               stats={stats}
               logs={logs}
               loading={loading}
+              syncing={syncing}
+              gasConnected={Boolean(gasStatus?.configured)}
+              onSync={handleManualSync}
               onNavigateTab={(tab) => selectTab(tab)}
             />
           )}
@@ -262,7 +338,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <MemberManagement
               members={members}
               loading={loading}
-              onRefresh={loadAllData}
+              onRefresh={silentRefreshData}
               onToast={onToast}
             />
           )}
@@ -271,7 +347,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               urls={urls}
               categories={categories}
               loading={loading}
-              onRefresh={loadAllData}
+              onRefresh={silentRefreshData}
               onToast={onToast}
             />
           )}
@@ -279,7 +355,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <CategoryManagement
               categories={categories}
               loading={loading}
-              onRefresh={loadAllData}
+              onRefresh={silentRefreshData}
               onToast={onToast}
             />
           )}
@@ -287,7 +363,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <AnnouncementManagement
               announcements={announcements}
               loading={loading}
-              onRefresh={loadAllData}
+              onRefresh={silentRefreshData}
               onToast={onToast}
             />
           )}
@@ -296,10 +372,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               admins={admins}
               currentAdmin={user}
               settings={settings}
-              logs={logs}
+              logs={settingsLogs.length > 0 ? settingsLogs : logs}
               gasStatus={gasStatus}
+              syncInfo={syncInfo}
               loading={loading}
-              onRefresh={loadAllData}
+              onRefresh={silentRefreshData}
               onToast={onToast}
             />
           )}
