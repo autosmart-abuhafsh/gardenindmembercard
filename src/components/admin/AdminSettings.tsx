@@ -9,8 +9,6 @@ import {
   Database,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
   FileCode2,
   Link2,
   RefreshCw,
@@ -52,8 +50,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [migrating, setMigrating] = useState(false);
 
   const [gasUrlInput, setGasUrlInput] = useState('');
-  const [gasSecretInput, setGasSecretInput] = useState('');
-  const [showGasSecret, setShowGasSecret] = useState(false);
   const [testingGas, setTestingGas] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [gasTestError, setGasTestError] = useState<string | null>(null);
@@ -132,21 +128,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setGasTestError(null);
     try {
       const trimmedUrl = gasUrlInput.trim();
-      const trimmedSecret = gasSecretInput.trim();
       const res = await api.testGasConnection(
-        trimmedUrl || trimmedSecret
-          ? {
-              gasWebAppUrl: trimmedUrl || undefined,
-              gasApiSecret: trimmedSecret || undefined,
-            }
-          : undefined,
+        trimmedUrl ? { gasWebAppUrl: trimmedUrl } : undefined,
       );
       setGasTestResult({
         spreadsheetId: res.spreadsheetId,
         spreadsheetUrl: res.spreadsheetUrl,
         timestamp: res.timestamp,
       });
-      setGasSecretInput('');
       onToast('success', 'Koneksi & sinkronisasi dengan Google Apps Script berhasil.');
       await onRefresh();
     } catch (err) {
@@ -304,9 +293,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
 
           <div className="p-3.5 rounded-xl bg-[#FDF2F8] dark:bg-[#291522] border border-[#BE185D]/12 dark:border-pink-400/15">
-            <div className="text-[#6D3B54] dark:text-[#FBCFE8]/70 mb-1">Keamanan Bridge & Sesi</div>
+            <div className="text-[#6D3B54] dark:text-[#FBCFE8]/70 mb-1">Keamanan Bridge & MFA</div>
             <div className="font-semibold text-[#831843] dark:text-white">
-              GAS_API_SECRET: {gasStatus?.hasSecret ? 'Aktif Terproteksi' : 'Belum Diatur'}
+              {gasStatus?.hasSecret ? 'MFA + GAS_API_SECRET Env' : 'Terproteksi MFA & PIN Admin'}
             </div>
             {syncInfo?.lastSyncError && (
               <div className="text-[11px] text-red-600 dark:text-red-300 mt-1 line-clamp-2">
@@ -316,7 +305,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
         </div>
 
-        {/* Direct URL (/exec) & Secret Configuration Form */}
+        {/* Direct URL (/exec) Configuration Form */}
         <form
           onSubmit={handleTestGasConnection}
           className="p-4 sm:p-5 rounded-xl bg-[#FFF7FA] dark:bg-[#140910] border border-[#BE185D]/15 dark:border-pink-400/20 space-y-4"
@@ -327,7 +316,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
-            <div className="lg:col-span-6">
+            <div className="lg:col-span-9">
               <label htmlFor="settings-gas-url" className="block text-xs font-semibold text-[#2E1021] dark:text-[#FBCFE8] mb-1">
                 URL Web App Apps Script (/exec)
               </label>
@@ -341,45 +330,20 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               />
             </div>
 
-            <div className="lg:col-span-4">
-              <label htmlFor="settings-gas-secret" className="block text-xs font-semibold text-[#2E1021] dark:text-[#FBCFE8] mb-1">
-                GAS_API_SECRET {gasStatus?.hasSecret ? '(Opsional jika tetap)' : '*'}
-              </label>
-              <div className="relative">
-                <input
-                  id="settings-gas-secret"
-                  type={showGasSecret ? 'text' : 'password'}
-                  autoComplete="off"
-                  value={gasSecretInput}
-                  onChange={(e) => setGasSecretInput(e.target.value)}
-                  placeholder={gasStatus?.hasSecret ? 'Sudah aktif (kosongkan jika tetap)' : 'Masukkan kunci secret Apps Script'}
-                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[#BE185D]/20 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-[#2E1021] dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#EC4899]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowGasSecret((v) => !v)}
-                  aria-label={showGasSecret ? 'Sembunyikan GAS API Secret' : 'Tampilkan GAS API Secret'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6D3B54] dark:text-[#FBCFE8]/70 cursor-pointer"
-                >
-                  {showGasSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="lg:col-span-2">
+            <div className="lg:col-span-3">
               <button
                 type="submit"
                 disabled={testingGas || syncingNow}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl bg-gradient-to-r from-[#831843] to-[#BE185D] hover:from-[#9D174D] hover:to-[#DB2777] text-white text-xs font-semibold shadow-sm whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
                 <Wifi className={`w-3.5 h-3.5 ${testingGas ? 'animate-pulse' : ''}`} aria-hidden="true" />
-                {testingGas ? 'Menguji...' : 'Simpan & Uji'}
+                {testingGas ? 'Menyambungkan...' : 'Simpan & Hubungkan'}
               </button>
             </div>
           </div>
 
           <p className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/70 leading-relaxed">
-            Saat disimpan, sistem langsung menguji koneksi ke URL <span className="font-mono">/exec</span>, menyinkronkan data Member &amp; Log Aktivitas dengan Google Sheets, serta menjaga agar data tetap seragam di semua perangkat. Untuk deploy multi-instance Vercel, tetap pasang <span className="font-mono">GAS_WEB_APP_URL</span> dan <span className="font-mono">GAS_API_SECRET</span> pada Environment Variables Vercel.
+            Saat disimpan, sistem langsung menyambung ke URL <span className="font-mono">/exec</span>, menyinkronkan data Member &amp; Log Aktivitas dengan Google Sheets, serta menjaga agar data tetap seragam di semua perangkat. Untuk deploy multi-instance Vercel, pasang juga <span className="font-mono">GAS_WEB_APP_URL</span> pada Environment Variables Vercel.
           </p>
         </form>
 
@@ -428,16 +392,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               <code className="font-mono px-1 py-0.5 rounded bg-[#FCE7F3] dark:bg-[#291522]">setup.gs</code> di bawah.
             </li>
             <li>
-              Jalankan fungsi <code className="font-mono">setupGardenindDatabase()</code>, kemudian buka{' '}
-              <strong>Project Settings &rarr; Script Properties</strong> dan tambahkan properti{' '}
-              <code className="font-mono">GAS_API_SECRET</code> dengan kata sandi acak yang kuat.
+              Jalankan fungsi <code className="font-mono">setupGardenindDatabase()</code> untuk membuat seluruh sheet dan kolom database otomatis.
             </li>
             <li>
               Klik <strong>Deploy &rarr; New Deployment &rarr; Web app</strong> (Execute as: <em>Me</em>, Who has access:{' '}
               <em>Anyone</em>) dan salin URL <code className="font-mono">https://script.google.com/macros/s/.../exec</code>.
             </li>
             <li>
-              Masukkan URL <code className="font-mono">/exec</code> &amp; <code className="font-mono">GAS_API_SECRET</code> pada form di atas (atau saat Login Admin setelah MFA), dan simpan juga ke Environment Variables Vercel (<code className="font-mono">GAS_WEB_APP_URL</code>, <code className="font-mono">GAS_API_SECRET</code>, <code className="font-mono">SESSION_SECRET</code>) lalu redeploy.
+              Tempel URL <code className="font-mono">/exec</code> pada form di atas atau langsung saat Login Admin setelah MFA Security &amp; PIN, lalu simpan juga <code className="font-mono">GAS_WEB_APP_URL</code> ke Environment Variables Vercel agar persisten saat redeploy.
             </li>
           </ol>
         </div>

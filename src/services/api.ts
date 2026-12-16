@@ -76,6 +76,23 @@ export const api = {
       },
     ),
 
+  connectGasAfterMfa: (payload: { mfaToken: string; gasWebAppUrl: string }) =>
+    apiFetch<{
+      ok: boolean;
+      connected: boolean;
+      gasStatus: GasBridgeStatus;
+      syncInfo: SyncStatusInfo;
+      direction: string;
+      totalUsers: number;
+      totalLogs: number;
+      spreadsheetId: string;
+      spreadsheetUrl: string;
+      timestamp: string;
+    }>('/api/auth/admin/mfa-connect-gas', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   setupInitialAdmin: (payload: { adminId: string; fullName: string; password: string }) =>
     apiFetch<AuthSession>('/api/auth/admin/setup', { method: 'POST', body: JSON.stringify(payload) }),
 
@@ -84,7 +101,6 @@ export const api = {
     password: string;
     mfaToken: string;
     gasWebAppUrl?: string;
-    gasApiSecret?: string;
   }) =>
     apiFetch<AuthSession & { gasSync?: { connected: boolean; syncInfo?: SyncStatusInfo } }>('/api/auth/admin/login', {
       method: 'POST',

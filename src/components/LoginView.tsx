@@ -12,6 +12,7 @@ import {
   LockOpen,
   ShieldCheck,
   UserCheck,
+  Wifi,
 } from 'lucide-react';
 import { api, type GasBridgeStatus } from '../services/api';
 import type { AuthSession } from '../types/gardenind';
@@ -53,8 +54,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   // Post-MFA direct Google Apps Script (/exec) sync inputs
   const [mfaGasStatus, setMfaGasStatus] = useState<GasBridgeStatus | null>(null);
   const [gasUrlInput, setGasUrlInput] = useState('');
-  const [gasSecretInput, setGasSecretInput] = useState('');
-  const [showGasSecret, setShowGasSecret] = useState(false);
+  const [connectingGas, setConnectingGas] = useState(false);
+  const [gasConnectError, setGasConnectError] = useState<string | null>(null);
+  const [gasConnectSuccess, setGasConnectSuccess] = useState<string | null>(null);
   const [showGasEditor, setShowGasEditor] = useState(false);
 
   useEffect(() => {
@@ -69,8 +71,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setMfaError(null);
     setMfaGasStatus(null);
     setGasUrlInput('');
-    setGasSecretInput('');
-    setShowGasSecret(false);
+    setConnectingGas(false);
+    setGasConnectError(null);
+    setGasConnectSuccess(null);
     setShowGasEditor(false);
     setIdentifier('');
   }, [mode]);
@@ -87,6 +90,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setMfaToken(res.mfaToken);
       setMfaGasStatus(res.gasStatus ?? null);
       setGasUrlInput(res.gasStatus?.runtimeUrl || '');
+      setGasConnectError(null);
+      setGasConnectSuccess(null);
       setShowGasEditor(!res.gasStatus?.configured);
       setMfaPasscode('');
       setMfaPin('');
@@ -108,9 +113,44 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setMfaError(null);
     setMfaGasStatus(null);
     setGasUrlInput('');
-    setGasSecretInput('');
-    setShowGasSecret(false);
+    setConnectingGas(false);
+    setGasConnectError(null);
+    setGasConnectSuccess(null);
     setShowGasEditor(false);
+  };
+
+  const handleConnectGasAfterMfa = async () => {
+    if (!mfaToken) return;
+    const trimmed = gasUrlInput.trim();
+    if (!trimmed) {
+      setGasConnectError('Tempel URL Web App Apps Script yang berakhiran /exec terlebih dahulu.');
+      setGasConnectSuccess(null);
+      return;
+    }
+    setConnectingGas(true);
+    setGasConnectError(null);
+    setGasConnectSuccess(null);
+    try {
+      const res = await api.connectGasAfterMfa({
+        mfaToken,
+        gasWebAppUrl: trimmed,
+      });
+      setMfaGasStatus(res.gasStatus);
+      setGasConnectSuccess(
+        `Langsung tersambung & sinkron (${res.totalUsers} akun, ${res.totalLogs} log).`,
+      );
+      setShowGasEditor(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal terhubung ke URL Apps Script (/exec).';
+      if (msg.toLowerCase().includes('mfa security')) {
+        setMfaToken(null);
+        setMfaError(msg);
+      } else {
+        setGasConnectError(msg);
+      }
+    } finally {
+      setConnectingGas(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -130,7 +170,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           password,
           mfaToken: mfaToken!,
           ...(gasUrlInput.trim() ? { gasWebAppUrl: gasUrlInput.trim() } : {}),
-          ...(gasSecretInput.trim() ? { gasApiSecret: gasSecretInput.trim() } : {}),
         });
         onLoginSuccess(session);
       } else {
@@ -370,9 +409,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
 
                   {mfaGasStatus?.configured && !showGasEditor ? (
-                    <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-200">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate font-mono">{mfaGasStatus.maskedUrl}</span>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate font-mono">{mfaGasStatus.maskedUrl}</span>
+                      </div>
+                      {gasConnectSuccess && (
+                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {gasConnectSuccess}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -384,45 +430,44 @@ export const LoginView: React.FC<LoginViewProps> = ({
                           id="login-gas-url"
                           type="url"
                           value={gasUrlInput}
-                          onChange={(e) => setGasUrlInput(e.target.value)}
+                          onChange={(e) => {
+                            setGasUrlInput(e.target.value);
+                            setGasConnectError(null);
+                          }}
                           placeholder="https://script.google.com/macros/s/.../exec"
                           className="w-full px-3 py-2 rounded-lg border border-[#BE185D]/25 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#BE185D]"
                         />
                       </div>
 
-                      {(!mfaGasStatus?.hasSecret || gasUrlInput.trim().length > 0) && (
-                        <div>
-                          <label htmlFor="login-gas-secret" className="block text-xs font-medium mb-1">
-                            GAS_API_SECRET {mfaGasStatus?.hasSecret ? '(Opsional jika tidak diubah)' : ''}
-                          </label>
-                          <div className="relative">
-                            <input
-                              id="login-gas-secret"
-                              type={showGasSecret ? 'text' : 'password'}
-                              autoComplete="off"
-                              value={gasSecretInput}
-                              onChange={(e) => setGasSecretInput(e.target.value)}
-                              placeholder={
-                                mfaGasStatus?.hasSecret
-                                  ? 'Sudah aktif di server'
-                                  : 'Masukkan GAS_API_SECRET'
-                              }
-                              className="w-full pl-3 pr-10 py-2 rounded-lg border border-[#BE185D]/25 dark:border-pink-400/25 bg-white dark:bg-[#1F0F19] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#BE185D]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowGasSecret((prev) => !prev)}
-                              aria-label={showGasSecret ? 'Sembunyikan GAS API Secret' : 'Tampilkan GAS API Secret'}
-                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6D3B54] dark:text-[#FBCFE8]/70 cursor-pointer"
-                            >
-                              {showGasSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
+                      <button
+                        type="button"
+                        onClick={handleConnectGasAfterMfa}
+                        disabled={connectingGas || loading}
+                        className="w-full py-2 px-3 rounded-lg bg-[#FDF2F8] dark:bg-[#291522] hover:bg-[#FCE7F3] dark:hover:bg-[#3A1B2E] border border-[#BE185D]/30 dark:border-pink-400/30 text-xs font-semibold text-[#831843] dark:text-[#FBCFE8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Wifi className={`w-3.5 h-3.5 ${connectingGas ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                        <span>{connectingGas ? 'Menyambungkan ke Server...' : 'Hubungkan & Sinkronkan Server'}</span>
+                      </button>
+
+                      {gasConnectError && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-100 text-[11px]"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>{gasConnectError}</span>
+                        </div>
+                      )}
+
+                      {gasConnectSuccess && (
+                        <div className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 text-[11px]">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>{gasConnectSuccess}</span>
                         </div>
                       )}
 
                       <p className="text-[11px] text-[#6D3B54] dark:text-[#FBCFE8]/70 leading-relaxed">
-                        Tempel URL <span className="font-mono">/exec</span> agar login langsung tersinkron dengan database Google Sheets di semua perangkat.
+                        Tempel URL <span className="font-mono">/exec</span> lalu klik <strong>Hubungkan &amp; Sinkronkan Server</strong> (atau langsung masuk) agar database Google Sheets tersambung di semua perangkat.
                       </p>
                     </div>
                   )}

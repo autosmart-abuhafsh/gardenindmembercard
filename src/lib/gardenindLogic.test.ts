@@ -387,3 +387,33 @@ test('mergeDatabaseForInitialSync pushes local DB when remote Sheets is empty an
   assert.equal(pulled.direction, 'pulled_remote');
   assert.equal(pulled.db.USERS[0].FULL_NAME, 'Remote Member');
 });
+
+import { clearGasRuntimeConfig, getGasConfigStatus, saveGasRuntimeConfig } from './gasBridge';
+
+test('gasBridge reports configured status from valid /exec URL even without GAS_API_SECRET', () => {
+  const prevUrl = process.env.GAS_WEB_APP_URL;
+  const prevSecret = process.env.GAS_API_SECRET;
+  try {
+    delete process.env.GAS_WEB_APP_URL;
+    delete process.env.GAS_API_SECRET;
+    clearGasRuntimeConfig();
+
+    const emptyStatus = getGasConfigStatus();
+    assert.equal(emptyStatus.configured, false);
+
+    const saved = saveGasRuntimeConfig({
+      webAppUrl: 'https://script.google.com/macros/s/AKfycbyDirectExecTest12345/exec',
+    });
+    assert.equal(saved.validUrl, true);
+    assert.equal(saved.configured, true);
+    assert.equal(saved.hasSecret, false);
+    assert.equal(saved.source, 'runtime');
+  } finally {
+    clearGasRuntimeConfig();
+    if (prevUrl === undefined) delete process.env.GAS_WEB_APP_URL;
+    else process.env.GAS_WEB_APP_URL = prevUrl;
+    if (prevSecret === undefined) delete process.env.GAS_API_SECRET;
+    else process.env.GAS_API_SECRET = prevSecret;
+  }
+});
+

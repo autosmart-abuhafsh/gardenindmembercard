@@ -323,6 +323,62 @@ export function createApp() {
     }
   });
 
+  app.post('/api/auth/admin/mfa-connect-gas', async (req, res) => {
+    try {
+      const mfaToken = String(req.body?.mfaToken || '').trim();
+      if (!verifyMfaToken(mfaToken)) {
+        res.status(403).json({
+          error: 'Verifikasi MFA Security diperlukan atau telah kedaluwarsa. Masukkan ulang Password MFA dan Kode PIN.',
+          mfaRequired: true,
+        });
+        return;
+      }
+
+      const rawUrl = String(req.body?.gasWebAppUrl || '').trim();
+      const urlCheck = validateGasExecUrl(rawUrl);
+      if (!urlCheck.valid) {
+        res.status(400).json({ error: urlCheck.error || 'URL Web App Apps Script (/exec) tidak valid.' });
+        return;
+      }
+
+      const rateKey = `mfa-gas:${getClientIp(req)}`;
+      const rate = checkRateLimit(rateKey);
+      if (!rate.allowed) {
+        res.status(429).json({
+          error: `Terlalu banyak percobaan koneksi gagal. Coba lagi dalam ${rate.minutesLeft} menit.`,
+        });
+        return;
+      }
+
+      const pingResult = await pingGasServer({ webAppUrl: urlCheck.normalizedUrl });
+      const updatedStatus = saveGasRuntimeConfig({ webAppUrl: urlCheck.normalizedUrl });
+      const syncRes = await withDbLock(async () => syncDatabaseWithGas());
+      clearFailedAttempts(rateKey);
+
+      res.json({
+        ok: true,
+        connected: true,
+        gasStatus: updatedStatus,
+        syncInfo: getLastSyncInfo(),
+        direction: syncRes.direction,
+        totalUsers: syncRes.db.USERS.length,
+        totalLogs: syncRes.db.ACTIVITY_LOG.length,
+        spreadsheetId: pingResult.spreadsheetId || syncRes.spreadsheetId || '',
+        spreadsheetUrl: pingResult.spreadsheetUrl || syncRes.spreadsheetUrl || '',
+        timestamp: pingResult.timestamp || syncRes.syncedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      const rateKey = `mfa-gas:${getClientIp(req)}`;
+      recordFailedAttempt(rateKey);
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? `Koneksi Apps Script gagal: ${err.message}`
+            : 'Gagal menghubungkan ke URL Apps Script (/exec).',
+      });
+    }
+  });
+
   app.post('/api/auth/admin/setup', async (_req, res) => {
     res.status(409).json({ error: 'Akun Admin utama sudah ditetapkan.' });
   });
@@ -342,7 +398,6 @@ export function createApp() {
       const adminIdNorm = normalizeAdminId(adminIdRaw);
       const password = String(req.body?.password || '');
       const gasWebAppUrlInput = String(req.body?.gasWebAppUrl || '').trim();
-      const gasApiSecretInput = String(req.body?.gasApiSecret || '').trim();
 
       if (!adminIdNorm || !password) {
         res.status(400).json({ error: 'ID Admin dan Password wajib diisi.' });
@@ -356,19 +411,9 @@ export function createApp() {
           res.status(400).json({ error: urlCheck.error || 'URL Apps Script (/exec) tidak valid.' });
           return;
         }
-        const effectiveSecret = gasApiSecretInput || getEffectiveGasCredentials().apiSecret;
-        if (!effectiveSecret) {
-          res.status(400).json({
-            error: 'GAS_API_SECRET wajib diisi saat menghubungkan URL Apps Script (/exec) pertama kali.',
-          });
-          return;
-        }
         try {
-          await pingGasServer({ webAppUrl: urlCheck.normalizedUrl, apiSecret: effectiveSecret });
-          saveGasRuntimeConfig({
-            webAppUrl: urlCheck.normalizedUrl,
-            apiSecret: effectiveSecret,
-          });
+          await pingGasServer({ webAppUrl: urlCheck.normalizedUrl });
+          saveGasRuntimeConfig({ webAppUrl: urlCheck.normalizedUrl });
           await withDbLock(async () => {
             await syncDatabaseWithGas();
           });
@@ -381,26 +426,6 @@ export function createApp() {
                 : 'Gagal terhubung ke URL Apps Script (/exec).',
           });
           return;
-        }
-      } else if (gasApiSecretInput) {
-        const currentCreds = getEffectiveGasCredentials();
-        if (currentCreds.webAppUrl) {
-          try {
-            await pingGasServer({ webAppUrl: currentCreds.webAppUrl, apiSecret: gasApiSecretInput });
-            saveGasRuntimeConfig({ apiSecret: gasApiSecretInput });
-            await withDbLock(async () => {
-              await syncDatabaseWithGas();
-            });
-            gasSyncConnected = true;
-          } catch (gasErr) {
-            res.status(400).json({
-              error:
-                gasErr instanceof Error
-                  ? `Koneksi Apps Script gagal: ${gasErr.message}`
-                  : 'Secret Apps Script tidak cocok.',
-            });
-            return;
-          }
         }
       }
 
@@ -1851,21 +1876,15 @@ export function createApp() {
       }
 
       const effectiveSecret = rawSecret || getEffectiveGasCredentials().apiSecret;
-      if (!effectiveSecret) {
-        res.status(400).json({
-          error: 'GAS_API_SECRET wajib diisi karena belum disetel pada environment server.',
-        });
-        return;
-      }
 
       const pingResult = await pingGasServer({
         webAppUrl: urlCheck.normalizedUrl,
-        apiSecret: effectiveSecret,
+        ...(effectiveSecret ? { apiSecret: effectiveSecret } : {}),
       });
 
       const updatedStatus = saveGasRuntimeConfig({
         webAppUrl: urlCheck.normalizedUrl,
-        apiSecret: effectiveSecret,
+        ...(rawSecret ? { apiSecret: rawSecret } : {}),
       });
 
       const syncRes = await withDbLock(async () => {
@@ -1910,19 +1929,13 @@ export function createApp() {
           return;
         }
         const effectiveSecret = rawSecret || getEffectiveGasCredentials().apiSecret;
-        if (!effectiveSecret) {
-          res.status(400).json({
-            error: 'GAS_API_SECRET wajib diisi untuk menguji koneksi Apps Script.',
-          });
-          return;
-        }
         const pingResult = await pingGasServer({
           webAppUrl: urlCheck.normalizedUrl,
-          apiSecret: effectiveSecret,
+          ...(effectiveSecret ? { apiSecret: effectiveSecret } : {}),
         });
         const updatedStatus = saveGasRuntimeConfig({
           webAppUrl: urlCheck.normalizedUrl,
-          apiSecret: effectiveSecret,
+          ...(rawSecret ? { apiSecret: rawSecret } : {}),
         });
         const syncRes = await withDbLock(async () => {
           const synced = await syncDatabaseWithGas();
@@ -1950,7 +1963,7 @@ export function createApp() {
       const status = getGasConfigStatus();
       if (!status.configured) {
         res.status(400).json({
-          error: 'Masukkan URL Web App Apps Script (/exec) dan GAS_API_SECRET terlebih dahulu.',
+          error: 'Masukkan URL Web App Apps Script (/exec) terlebih dahulu.',
         });
         return;
       }

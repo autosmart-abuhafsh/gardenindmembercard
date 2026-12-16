@@ -26,13 +26,7 @@ function doPost(e) {
     var expectedSecret = String(props.getProperty('GAS_API_SECRET') || '').trim();
     var providedSecret = String(body.secret || '').trim();
 
-    if (!expectedSecret) {
-      return jsonOutputGas_({
-        ok: false,
-        error: 'GAS_API_SECRET belum disetel di Script Properties proyek Apps Script Anda.'
-      });
-    }
-    if (!constantTimeEqualsGas_(providedSecret, expectedSecret)) {
+    if (expectedSecret && !constantTimeEqualsGas_(providedSecret, expectedSecret)) {
       return jsonOutputGas_({ ok: false, error: 'Secret API tidak valid.' });
     }
 

@@ -128,7 +128,7 @@ export function getGasConfigStatus(): GasConfigStatus {
   const validUrl = isValidGasWebAppUrl(webAppUrl);
   const hasSecret = apiSecret.length > 0;
   return {
-    configured: validUrl && hasSecret,
+    configured: validUrl,
     validUrl,
     hasSecret,
     maskedUrl: validUrl ? maskGasUrl(webAppUrl) : '',
@@ -152,21 +152,23 @@ async function postToGas<T>(
   if (!isValidGasWebAppUrl(rawUrl)) {
     throw new Error('URL Web App Apps Script (/exec) belum disetel atau bukan domain resmi script.google.com HTTPS.');
   }
-  if (!secret) {
-    throw new Error('GAS_API_SECRET belum disetel. Masukkan kunci secret yang sama dengan Script Properties Apps Script.');
-  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
 
   try {
+    const requestBody: Record<string, unknown> = { action, payload };
+    if (secret) {
+      requestBody.secret = secret;
+    }
+
     const response = await fetch(rawUrl, {
       method: 'POST',
       redirect: 'follow',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ secret, action, payload }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
 
